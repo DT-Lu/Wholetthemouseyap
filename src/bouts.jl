@@ -1,0 +1,95 @@
+# Part 1b — Bout segmentation.
+#
+# A bout = a run of syllables whose inter-syllable intervals (ISI = next onset − this
+# offset) are below a threshold. The threshold is taken from the valley of the log-ISI
+# histogram (within-bout gaps ≈ tens of ms vs between-bout pauses ≈ hundreds of ms+),
+# found with Otsu's method. Pool ISIs across files of a dataset before choosing it:
+# one file rarely has enough between-bout gaps.
+#
+# Bouts are only *segmented* here, never time-aligned: the embedding model uses
+# statistics pooling, which ignores order and alignment.
+
+"""ISIs (s) between consecutive events of one file (sorted by onset)."""
+isis(events::AbstractVector{USVEvent}) =
+    [events[i+1].onset - events[i].offset for i in 1:length(events)-1]
+
+"""
+    isi_threshold(isis; default=0.25, min_n=30, nbins=60, min_separability=0.5)
+        -> (threshold_s, info)
+
+Otsu threshold on log10(ISI). Falls back to `default` (s) when there are too few ISIs
+or the distribution is not clearly bimodal (Otsu separability η < `min_separability`).
+"""
+function isi_threshold(isi::AbstractVector{<:Real}; default=0.25, min_n=30, nbins=60,
+                       min_separability=0.5)
+    v = log10.(filter(>(0), isi))
+    if length(v) < min_n
+        return default, (method=:default, reason="only $(length(v)) ISIs", eta=NaN)
+    end
+    lo, hi = extrema(v)
+    hi > lo || return default, (method=:default, reason="degenerate ISIs", eta=NaN)
+    edges = range(lo, hi; length=nbins + 1)
+    centers = (edges[1:end-1] .+ edges[2:end]) ./ 2
+    h = zeros(nbins)
+    for x in v
+        h[clamp(searchsortedlast(edges, x), 1, nbins)] += 1
+    end
+    p = h ./ sum(h)
+    μT = sum(p .* centers)
+    σT² = sum(p .* (centers .- μT) .^ 2)
+    best_k, best_σb = 1, -1.0
+    w0, μ0s = 0.0, 0.0
+    for k in 1:nbins-1
+        w0 += p[k]
+        μ0s += p[k] * centers[k]
+        w1 = 1 - w0
+        (w0 == 0 || w1 == 0) && continue
+        μ0 = μ0s / w0
+        μ1 = (μT - μ0s) / w1
+        σb = w0 * w1 * (μ0 - μ1)^2
+        if σb > best_σb
+            best_σb, best_k = σb, k
+        end
+    end
+    η = best_σb / σT²
+    thr = 10^edges[best_k+1]
+    if η < min_separability
+        return default, (method=:default, reason="not bimodal (η=$(round(η; digits=2)))", eta=η, otsu=thr)
+    end
+    return thr, (method=:otsu, reason="", eta=η, otsu=thr)
+end
+
+"""
+    segment_bouts(events, threshold_s) -> Vector{Int}
+
+Bout index (1, 2, …) for every event; a new bout starts whenever ISI > threshold.
+"""
+function segment_bouts(events::AbstractVector{USVEvent}, thr::Real)
+    ids = Vector{Int}(undef, length(events))
+    b = 0
+    for i in eachindex(events)
+        if i == 1 || events[i].onset - events[i-1].offset > thr
+            b += 1
+        end
+        ids[i] = b
+    end
+    return ids
+end
+
+"""Per-bout summary rows (timing features kept separately from spectral features)."""
+function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int})
+    rows = NamedTuple[]
+    for b in unique(ids)
+        ev = events[ids .== b]
+        g = isis(ev)
+        durs = [e.offset - e.onset for e in ev]
+        span = ev[end].offset - ev[1].onset
+        push!(rows, (bout=b, onset=ev[1].onset, offset=ev[end].offset, n_syllables=length(ev),
+                     duration_s=span, syllable_rate_hz=length(ev) / span,
+                     mean_syll_dur_ms=1000mean(durs),
+                     mean_isi_ms=isempty(g) ? NaN : 1000mean(g),
+                     cv_isi=length(g) < 2 ? NaN : std(g) / mean(g),
+                     duty_cycle=sum(durs) / span))
+    end
+    return rows
+end
