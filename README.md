@@ -6,6 +6,7 @@ discrimination for mouse USVs, in Julia.
 ```
 ./
   src/USVPipeline.jl     module entry
+  src/H5Wav.jl           HDF5 (GUI recordings) → WAV converter, standalone (no Flux)
   src/audio.jl           WAV I/O, band-limited STFT, noise floor
   src/detect.jl          Part 1a  detection (USV "VAD"), click rejection
   src/bouts.jl           Part 1b  ISI threshold (Otsu on log-ISI) + bout segmentation
@@ -15,6 +16,8 @@ discrimination for mouse USVs, in Julia.
   scripts/validate_contour.jl   contour features vs pseudodata ground truth (axis_project)
   scripts/simulate.jl           synthetic multi-mouse / multi-day recordings
   scripts/demo_synthetic.jl     end-to-end check of all three parts
+  scripts/h5_to_wav.jl          command-line HDF5 → WAV conversion
+  test/test_h5wav.jl            converter tests on several HDF5 layouts
 ```
 
 ## Running
@@ -33,6 +36,29 @@ include("src/USVPipeline.jl"); using .USVPipeline
 results, syl, bts, info = run_manifest("manifest.csv"; outdir="out")
 compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, animal-level CI
 ```
+
+## HDF5 → WAV
+
+The HDF5 layout is detected, not assumed. Inspect a file first:
+
+```bash
+julia --project=. scripts/h5_to_wav.jl --inspect recording.h5
+julia --project=. scripts/h5_to_wav.jl recordings/ wav_out/            # whole folder
+julia --project=. scripts/h5_to_wav.jl rec.h5 wav_out/ --dataset=/session/mic --fs=300000
+```
+
+- **Audio dataset:** the largest numeric 1-D/2-D dataset with ≥10k samples, unless
+  `--dataset` is given. Per-channel datasets are stacked with `--dataset=/acq/ch0,/acq/ch1`.
+- **Sample rate:** searched as attributes or scalar datasets named `fs`, `sample_rate`,
+  `SampleRate_kHz`, … (dataset → parent groups → root), else from a `time` vector.
+  The source is logged; pass `--fs` if nothing is found.
+- **Channels:** the shorter dimension is the channel axis. HDF5.jl shows h5py's
+  `(n, ch)` as `(ch, n)`; this is handled.
+- **Values:** Int16/Int32 are copied bit-exact to 16/32-bit PCM. Floats go to float32
+  WAV, divided by their peak only if it exceeds 1 (e.g. volts). The factor is logged as `gain`.
+- **Large files:** read and written in chunks. Output is split before the 4 GiB WAV limit,
+  or every `--segment-s` seconds.
+- **Log:** folder mode writes `conversion_log.csv` and skips files that fail, reporting them.
 
 ## Design notes
 
