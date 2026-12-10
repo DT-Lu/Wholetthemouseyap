@@ -18,6 +18,7 @@ discrimination for mouse USVs, in Julia.
   scripts/demo_synthetic.jl     end-to-end check of all three parts
   scripts/h5_to_wav.jl          command-line HDF5 → WAV conversion
   test/test_h5wav.jl            converter tests on several HDF5 layouts
+  test/test_wavesurfer.jl       WaveSurfer export tests (+ WaveSurfer's own files, optional)
 ```
 
 ## Running
@@ -38,6 +39,38 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
 ```
 
 ## HDF5 → WAV
+
+### WaveSurfer recordings
+
+WaveSurfer `.h5` files are recognised automatically. There is one WAV per sweep,
+`<file>_sweep_0001.wav`, ….
+
+```bash
+julia --project=. scripts/h5_to_wav.jl ws_data/ wav_out/                     # whole folder
+julia --project=. scripts/h5_to_wav.jl rec_0001.h5 wav_out/ --channels=AI0 --join-sweeps
+```
+
+- **Default `--units=counts`:** raw Int16 ADC counts → 16-bit PCM, bit-exact. The ADC
+  polynomial is essentially linear (≈0.32 mV/count, ~10⁻¹⁴ cubic term), so nothing is lost
+  for acoustic analysis.
+- **`--units=native`:** float32 in each channel's unit, computed like
+  `ws.loadDataFile(…,'double')`: polynomial(`AIScalingCoefficients`, counts) / `AIChannelScales`.
+  Old files without coefficients can only be exported as counts.
+- **Sample rate** comes from the header. For versions < 0.9125 it is corrected to the rate
+  the board actually ran at, 100 MHz / floor(100 MHz / fs), as WaveSurfer's loader does.
+  Rates that don't divide 100 MHz are not what you typed: 300 kHz runs at **300,300.3 Hz**
+  (100 MHz / 333). 250 kHz is exact. The WAV header holds an integer rate; the exact
+  value is logged as `fs_exact` in `conversion_log.csv`.
+- **Both header styles** are handled: `header/AI…` (≥ 0.9125) and `header/Acquisition/…`
+  (older). Only active channels are exported, named as in the header. `digitalScans`
+  are not exported.
+- **`--join-sweeps`** concatenates sweeps without representing the gaps between them.
+
+Tests: `julia --project=. test/test_wavesurfer.jl`. Set `WAVESURFER_TESTDATA` to a checkout
+of WaveSurfer's `+ws/+test` folder to also check against its real files, including the
+sample-rate assertions from its `LoadDataFileTestCase.m`.
+
+### Other HDF5 layouts
 
 The HDF5 layout is detected, not assumed. Inspect a file first:
 

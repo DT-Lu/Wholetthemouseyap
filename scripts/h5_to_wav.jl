@@ -1,4 +1,5 @@
-# Convert HDF5 recordings (e.g. saved by the recording GUI) to WAV.
+# Convert HDF5 recordings to WAV. WaveSurfer (Janelia) files are recognised automatically
+# and exported per sweep; any other HDF5 layout goes through generic detection.
 #
 #   julia --project=. scripts/h5_to_wav.jl --inspect file.h5            # show what is inside
 #   julia --project=. scripts/h5_to_wav.jl file.h5  outdir [options]    # one file
@@ -13,6 +14,13 @@
 #   --format=pcm16|pcm32|float32   default: Int16→pcm16, Int32→pcm32, otherwise float32
 #   --scale=none|<number>          default auto (see H5Wav.h5_to_wav docstring)
 #   --segment-s=600                split output every N seconds
+# WaveSurfer files:
+#   --units=counts|native          raw ADC counts → pcm16 (default, bit-exact) or float32 in
+#                                  each channel's native unit (V or V/scale)
+#   --sweeps=2,3,7                 only these sweeps (default: all)
+#   --join-sweeps                  one WAV per file, sweeps back to back
+#   --channels=AI0,AI2             channel names also accepted
+#   --generic                      ignore the WaveSurfer header, use generic detection
 
 include(joinpath(@__DIR__, "..", "src", "H5Wav.jl"))
 using .H5Wav
@@ -24,6 +32,10 @@ function parse_cli(args)
             inspect = true
         elseif a == "--all-datasets"
             kw[:all_datasets] = true
+        elseif a == "--join-sweeps"
+            kw[:join_sweeps] = true
+        elseif a == "--generic"
+            kw[:wavesurfer] = :off
         elseif startswith(a, "--")
             k, v = split(a[3:end], "="; limit=2)
             k = Symbol(replace(k, "-" => "_"))
@@ -32,7 +44,12 @@ function parse_cli(args)
             elseif k in (:fs, :segment_s)
                 parse(Float64, v)
             elseif k === :channels
+                vs = split(v, ",")
+                all(x -> tryparse(Int, x) !== nothing, vs) ? parse.(Int, vs) : String.(vs)
+            elseif k === :sweeps
                 parse.(Int, split(v, ","))
+            elseif k === :units
+                Symbol(v)
             elseif k === :channel_dim
                 parse(Int, v)
             elseif k === :format
