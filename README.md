@@ -18,6 +18,7 @@ discrimination for mouse USVs, in Julia.
   scripts/demo_synthetic.jl     end-to-end check of all three parts
   scripts/h5_to_wav.jl          command-line HDF5 → WAV conversion
   scripts/detect_bouts.jl       bout onset/offset timestamps only (no features)
+  scripts/plot_bouts.jl         visual check: ISI histogram + spectrogram pages with bouts
   test/test_h5wav.jl            converter tests on several HDF5 layouts
   test/test_wavesurfer.jl       WaveSurfer export tests (+ WaveSurfer's own files, optional)
 ```
@@ -30,11 +31,28 @@ julia --project=. scripts/validate_contour.jl /path/to/axis_project/pseudodata_2
 julia --project=. -t 4 scripts/demo_synthetic.jl /path/to/scratch_dir
 ```
 
-On real data:
+On real data, list the recordings in a manifest CSV, one row per WAV file:
+
+| column | meaning | example |
+|---|---|---|
+| `path` | WAV file (absolute, or relative to where Julia runs) | `wav/m03_d2_sweep_0001.wav` |
+| `mouse_id` | integer animal ID | `3` |
+| `batch_id` | integer recording condition you want to correct for: day, rig or mic | `2` |
+| `group` | experimental group, for `compare_groups` (any text) | `KO` |
+
+```csv
+path,mouse_id,batch_id,group
+wav/m01_d1_sweep_0001.wav,1,1,WT
+wav/m02_d1_sweep_0001.wav,2,1,KO
+wav/m01_d2_sweep_0001.wav,1,2,WT
+```
+
+Extra columns are carried into the output tables. Several WAVs of the same mouse and
+batch (e.g. several WaveSurfer sweeps) are fine as separate rows. Batch corrections need
+several mice per batch.
 
 ```julia
 include("src/USVPipeline.jl"); using .USVPipeline
-# manifest.csv: path, mouse_id, batch_id, group   (mouse_id/batch_id as integers)
 results, syl, bts, info = run_manifest("manifest.csv"; outdir="out")
 compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, animal-level CI
 ```
@@ -47,7 +65,22 @@ When only bout boundaries are needed (no syllable boxes, no features):
 julia --project=. scripts/detect_bouts.jl wav_out/ bouts.csv [--isi-threshold=0.25] [--pad-ms=5] [--min-syllables=2]
 ```
 
-The output has one row per bout: `file, bout, onset_s, offset_s, duration_s, n_syllables`.
+To check the result by eye:
+
+```bash
+julia --project=. scripts/detect_bouts.jl wav_out/ bouts.csv --syllables=syl.csv
+julia --project=. scripts/plot_bouts.jl bouts.csv plots/ --syllables=syl.csv --files=m01,m07
+```
+
+- `plots/isi_histogram.png` shows the gaps between consecutive syllables (log scale) with
+  the bout threshold. Two clear humps with the line in the valley means the threshold is
+  sensible. If there is one hump, or the line cuts through a hump, set `--isi-threshold`.
+- `plots/<file>_pNN.png` shows the spectrogram (30–110 kHz, dB above the noise floor). Above
+  it, syllables are blue ticks and bouts are numbered orange bars; bout edges are orange
+  lines. Use `--t0/--t1` for a time window, `--row-s/--rows` for layout, and `--max-pages`
+  for long recordings.
+
+The bout CSV has one row per bout: `file, bout, onset_s, offset_s, duration_s, n_syllables`.
 Syllables are still detected internally, because a bout is defined by the gaps between
 them. The bout threshold is fitted once over all input files. On the synthetic demo set
 (300 true bouts), all 300 were matched one-to-one, with 1 false extra. Onset error was

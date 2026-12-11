@@ -8,16 +8,18 @@
 #   --pad-ms=0             widen every bout by this much on both sides (clipped to the file;
 #                          bouts that then overlap are merged)
 #   --min-syllables=1      drop bouts with fewer syllables
+#   --syllables=syl.csv    also write the detected syllables (file, syllable, bout, onset_s,
+#                          offset_s; bout = 0 if its bout was dropped), e.g. for plot_bouts.jl
 #
 # Output CSV, one row per bout:
 #   file, bout, onset_s, offset_s, duration_s, n_syllables
-# Syllables are detected internally (needed to find bouts) but not written out.
+# Syllables are detected internally (needed to find bouts); written only with --syllables.
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, Printf
 
 function parse_cli(args)
-    pos = String[]; isi = nothing; pad = 0.0; minsyl = 1
+    pos = String[]; isi = nothing; pad = 0.0; minsyl = 1; sylcsv = nothing
     for a in args
         if startswith(a, "--isi-threshold=")
             isi = parse(Float64, split(a, "=")[2])
@@ -25,6 +27,8 @@ function parse_cli(args)
             pad = parse(Float64, split(a, "=")[2]) / 1000
         elseif startswith(a, "--min-syllables=")
             minsyl = parse(Int, split(a, "=")[2])
+        elseif startswith(a, "--syllables=")
+            sylcsv = String(split(a, "="; limit=2)[2])
         elseif startswith(a, "--")
             error("unknown option $a")
         else
@@ -32,10 +36,10 @@ function parse_cli(args)
         end
     end
     length(pos) == 2 || error("usage: detect_bouts.jl <wav|dir> <out.csv> [options]")
-    return pos[1], pos[2], isi, pad, minsyl
+    return pos[1], pos[2], isi, pad, minsyl, sylcsv
 end
 
-src, outcsv, isi_fixed, pad, minsyl = parse_cli(ARGS)
+src, outcsv, isi_fixed, pad, minsyl, sylcsv = parse_cli(ARGS)
 files = isdir(src) ? sort([joinpath(r, f) for (r, _, fs) in walkdir(src) for f in fs
                            if occursin(r"\.wav$"i, f)]) : [src]
 isempty(files) && error("no .wav files under $src")
@@ -60,6 +64,9 @@ end
 
 # pass 2: bouts → timestamps
 nb = 0
+sylrows = String[]
+mkpath(dirname(abspath(outcsv)))
+sylcsv === nothing || mkpath(dirname(abspath(sylcsv)))
 open(outcsv, "w") do io
     println(io, "file,bout,onset_s,offset_s,duration_s,n_syllables")
     for d in dets
@@ -80,6 +87,17 @@ open(outcsv, "w") do io
             @printf(io, "%s,%d,%.6f,%.6f,%.6f,%d\n", d.path, i, on, off, off - on, n)
             global nb += 1
         end
+        for (j, e) in enumerate(d.events)
+            b = something(findfirst(sp -> sp[1] <= e.onset < sp[2], spans), 0)
+            push!(sylrows, @sprintf("%s,%d,%d,%.6f,%.6f", d.path, j, b, e.onset, e.offset))
+        end
     end
 end
 @info "wrote $nb bouts from $(length(files)) file(s) to $outcsv"
+if sylcsv !== nothing
+    open(sylcsv, "w") do io
+        println(io, "file,syllable,bout,onset_s,offset_s")
+        foreach(r -> println(io, r), sylrows)
+    end
+    @info "wrote $(length(sylrows)) syllables to $sylcsv"
+end
