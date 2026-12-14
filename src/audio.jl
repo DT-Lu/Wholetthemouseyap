@@ -16,6 +16,10 @@ function load_audio(path::AbstractString; channel::Int=1)
     return x, Float64(fs)
 end
 
+"""Number of analog channels in a WaveSurfer `.h5` file."""
+wavesurfer_nchannels(path::AbstractString) =
+    h5open(fid -> length(read(fid["header"]["AIChannelScales"])), path, "r")
+
 """
     load_wavesurfer(path; channel=1, fs_default=250e3) -> (x, fs)
 

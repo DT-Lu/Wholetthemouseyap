@@ -18,7 +18,7 @@ include("features.jl")
 include("speaker.jl")
 include("analysis.jl")
 
-export load_audio, load_wavesurfer, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
+export load_audio, load_wavesurfer, wavesurfer_nchannels, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
        DetectParams, USVEvent, detect_usv,
        isis, isi_threshold, segment_bouts, bout_table,
        FeatureParams, syllable_features,

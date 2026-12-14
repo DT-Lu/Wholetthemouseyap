@@ -16,7 +16,18 @@ discrimination for mouse USVs, in Julia.
   scripts/simulate.jl           synthetic multi-mouse / multi-day recordings
   scripts/demo_synthetic.jl     end-to-end check of all three parts
   scripts/compare_h5.jl         compare two recordings (.h5 / .wav), B − A per feature
+  run_compare.bat               Windows: double-click → file selectors → comparison
 ```
+
+## Comparing two recordings (file selector)
+
+1. First time only, in a terminal in this folder: `julia --project=. -e "using Pkg; Pkg.instantiate()"`
+2. Double-click `run_compare.bat` (Windows), or run `julia --project=. scripts/compare_h5.jl`
+3. Pick recording **A** (reference), then recording **B** in the windows that open
+4. Type the microphone channel (Enter = 1)
+
+The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `compare.csv`
+are saved in a folder next to A: `compare_<A>_vs_<B>`.
 
 ## Running
 
