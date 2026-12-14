@@ -67,7 +67,7 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :arch_
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db, :amp_mean_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
-    :cv_isi, :duty_cycle)
+    :cv_isi, :duty_cycle, :amp_mean_db)
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
@@ -141,6 +141,17 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     return table, results, syl, bts, info
 end
 
+"""
+    bout_amp_db(features, ids, b) -> Float64
+
+Mean amplitude of bout `b` (dB re 1 signal unit): the syllables' `amp_mean_db` averaged
+as linear amplitude, then converted back to dB. NaN when no syllable has a value.
+"""
+function bout_amp_db(features, ids, b)
+    v = [10^(f.amp_mean_db / 20) for (f, i) in zip(features, ids) if i == b && !isnan(f.amp_mean_db)]
+    return isempty(v) ? NaN : 20log10(mean(v))
+end
+
 """Pool ISIs, choose the bout threshold, and build syllable / bout tables."""
 function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=PipelineParams())
     all_isi = reduce(vcat, (isis(r.events) for r in results); init=Float64[])
@@ -156,7 +167,7 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
                                     duration_ms=1000 * (e.offset - e.onset)), f))
         end
         for b in bout_table(r.events, ids)
-            push!(bts, merge(meta, b))
+            push!(bts, merge(meta, b, (amp_mean_db=bout_amp_db(r.features, ids, b.bout),)))
         end
     end
     return syl, bts, merge(info, (threshold_s=thr, n_isi=length(all_isi)))

@@ -153,7 +153,7 @@ function bouts_from_jld(paths::AbstractVector{<:AbstractString}; channel::Int=1,
                               isi_before_ms=i == 1 ? NaN : 1000 * (e.onset - ev[i-1].offset)), feats[i]))
         end
         btab = isempty(ev) ? NamedTuple[] : bout_table(ev, ids)
-        foreach(b -> push!(bts, merge((file=p.name,), b)), btab)
+        foreach(b -> push!(bts, merge((file=p.name,), b, (amp_mean_db=bout_amp_db(feats, ids, b.bout),))), btab)
         bjld = ""
         if bout_jld
             bjld = splitext(p.jld)[1] * BOUT_SUFFIX * ".jld"

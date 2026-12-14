@@ -53,7 +53,7 @@ loaded.
 
 Output in `bouts_out` next to the first file: `syllable_bouts.csv` (bout of each syllable,
 ISI before it, acoustic features), `bouts.csv` (one row per bout: syllables, duration,
-rate, ISI, duty cycle) and `files.csv` (one row per recording: length, counts, rates).
+rate, ISI, duty cycle, mean amplitude) and `files.csv` (one row per recording: length, counts, rates).
 
 **Checking bouts visually:** `X_bout.jld` is written next to each `X.jld`, with one box per
 bout (first onset → last offset, same bouts as `bouts.csv`). Open it in
@@ -106,7 +106,8 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
   describes the call, not the recording SNR.
 - **`amp_mean_db`** is the call's mean amplitude in dB re 1 V (WaveSurfer `.h5`; re full
   scale for `.wav`): RMS of the ridge after removing the noise floor, averaged over the
-  call. It is an absolute level, so it depends on gain, mic distance and head direction:
+  call. Each bout's `amp_mean_db` is the mean of its syllables' amplitudes (linear
+  average, then dB). It is an absolute level, so it depends on gain, mic distance and head direction:
   compare it within one rig/session, or after `batch_center`.
 - **Contour coefficients** follow the generator's convention exactly:
   `center = c0`, `sweep = 2·c1`, `arch = −1.5·c2`.
