@@ -96,15 +96,15 @@ end
 println("$(info.n_isi) ISIs from $(length(files)) file(s)\n")
 
 med(v) = (v = sort(filter(!isnan, Float64.(v))); isempty(v) ? NaN : (v[(end+1)÷2] + v[end÷2+1]) / 2)
-@printf("%-24s %8s %6s %9s %10s %11s %10s %10s %9s\n", "file", "syll", "bouts", "syll/bout",
-        "bout dur s", "ISI ms", "rec min", "syll/min", "bouts/min")
+@printf("%-24s %8s %6s %9s %10s %11s %8s %10s %10s %9s\n", "file", "syll", "bouts", "syll/bout",
+        "bout dur s", "ISI ms", "amp dB", "rec min", "syll/min", "bouts/min")
 for f in files
     b = [r for r in bts if r.file == f.file]
-    @printf("%-24s %8d %6d %9.1f %10.3f %11.1f %10.2f %10.1f %9.2f\n", f.file, f.n_syllables, f.n_bouts,
+    @printf("%-24s %8d %6d %9.1f %10.3f %11.1f %8.1f %10.2f %10.1f %9.2f\n", f.file, f.n_syllables, f.n_bouts,
             med([r.n_syllables for r in b]), med([r.duration_s for r in b]), med([r.mean_isi_ms for r in b]),
-            f.recording_s / 60, f.syllables_per_min, f.bouts_per_min)
+            med([r.amp_mean_db for r in b]), f.recording_s / 60, f.syllables_per_min, f.bouts_per_min)
 end
-println("(medians over bouts; rec/rates need the .h5)")
+println("(medians over bouts; amp dB re 1 V; amp and rec/rates need the .h5)")
 println("\nWritten to $outdir:")
 println("  syllable_bouts.csv  bout of each syllable, ISI before it", isempty(with_h5) ? "" : ", acoustic features")
 println("  bouts.csv           one row per bout")
