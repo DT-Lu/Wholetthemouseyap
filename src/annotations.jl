@@ -55,7 +55,7 @@ _boxtype() = isdefined(Main, :USVBox) && fieldnames(Main.USVBox) == (:x1, :y1, :
 """
     write_bout_jld(path, bouts; fs=250e3, flow=15e3, fhigh=110e3)
 
-Save bouts as GUI boxes (`"liness" => Vector{USVBox}`): one box per bout from its first
+Save bouts as GUI boxes (`"liness" => Vector{USVBox}`, `"y_unit" => "ratio"`): one box per bout from its first
 onset to its last offset (s), spanning `flow`–`fhigh` like the GUI's automatic detection
 (y = 1 − f/(fs/2), 0 = top of the spectrogram).
 """
@@ -64,7 +64,7 @@ function write_bout_jld(path::AbstractString, bouts; fs::Real=250e3, flow::Real=
     y1, y2 = clamp(1 - fhigh / fmax, 0, 1), clamp(1 - flow / fmax, 0, 1)
     T = _boxtype()
     boxes = [T(Float64(b.onset), y1, Float64(b.offset), y2) for b in bouts]
-    JLD.save(path, "liness", boxes)
+    JLD.save(path, "liness", boxes, "y_unit", "ratio")   # same keys as the GUI (Jwi-eak) saves
     return path
 end
 
