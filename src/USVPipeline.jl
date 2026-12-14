@@ -29,6 +29,6 @@ export load_audio, load_wavesurfer, wavesurfer_nchannels, SpecParams, spectrogra
        eer, verification_eval, batch_leak, closed_set_accuracy,
        PipelineParams, FileResult, process_signal, run_files, compare_files,
        assemble_tables, batch_center, compare_groups, bout_samples,
-       read_jld_syllables, bouts_from_jld
+       read_jld_syllables, pair_annotation_files, bouts_from_jld
 
 end
