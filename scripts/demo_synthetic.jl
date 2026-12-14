@@ -28,18 +28,18 @@ for i in 6:10   # planted group effect
 end
 days = [rand_day(rng) for _ in 1:ndays]
 
-manifest = NamedTuple[]
+files = NamedTuple[]
 truths = Dict{String,Vector{NamedTuple}}()
 for d in 1:ndays, m in 1:nmice
     x, truth = simulate_recording(rng, mice[m], days[d]; dur_s, fs)
     path = joinpath(wavdir, "m$(lpad(m, 2, '0'))_d$(d).wav")
     wavwrite(x ./ (1.05 * maximum(abs, x)), path; Fs=fs, nbits=16, compression=WAV.WAVE_FORMAT_PCM)   # per-file gain, as in real life
-    push!(manifest, (path=path, mouse_id=m, batch_id=d, group=m <= 5 ? "A" : "B"))
+    push!(files, (path=path, mouse_id=m, batch_id=d, group=m <= 5 ? "A" : "B"))
     truths[path] = truth
 end
-@info "simulated $(length(manifest)) recordings"
+@info "simulated $(length(files)) recordings"
 
-results, syl, bts, info = run_manifest(manifest; outdir)
+results, syl, bts, info = run_files(files; outdir)
 
 # ── 1. detection & bouts ─────────────────────────────────────────────
 overlap(a1, b1, a2, b2) = min(b1, b2) - max(a1, a2) > 0
