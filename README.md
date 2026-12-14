@@ -17,6 +17,9 @@ discrimination for mouse USVs, in Julia.
   scripts/demo_synthetic.jl     end-to-end check of all three parts
   scripts/compare_h5.jl         compare two recordings (.h5 / .wav), B − A per feature
   run_compare.bat               Windows: double-click → file selectors → comparison
+  src/annotations.jl            bouts from manual annotations (.jld from USV_registration_GUI)
+  scripts/bouts_from_jld.jl     bout segmentation of annotated syllables
+  run_bouts.bat                 Windows: double-click → select .jld files → bouts
 ```
 
 ## Comparing two recordings (file selector)
@@ -28,6 +31,20 @@ discrimination for mouse USVs, in Julia.
 
 The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `compare.csv`
 are saved in a folder next to A: `compare_<A>_vs_<B>`.
+
+## Bouts from manual annotations (.jld)
+
+Uses the syllable boxes you registered in USV_registration_GUI. Only their timestamps
+(onset/offset) are used; the .h5 audio is not read.
+
+1. Double-click `run_bouts.bat` (or `julia --project=. scripts/bouts_from_jld.jl`)
+2. Select one or more `.jld` files (Ctrl/Shift-click). Select all recordings of a dataset
+   together: their ISIs are pooled to choose one threshold.
+3. Type a bout threshold in ms, or press Enter to choose it automatically (valley of the
+   log-ISI histogram; 250 ms if the histogram is not bimodal)
+
+Output in `bouts_out` next to the first file: `syllable_bouts.csv` (bout of each syllable,
+ISI before it) and `bouts.csv` (one row per bout: syllables, duration, rate, ISI, duty cycle).
 
 ## Running
 
