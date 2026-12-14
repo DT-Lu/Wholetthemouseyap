@@ -6,6 +6,8 @@
 #   - if the .h5 is there, each syllable also gets acoustic features (measured between
 #     its annotated onset and offset), plus recording length and calls / bouts per minute
 #   - an .h5 without a .jld is skipped (nothing annotated)
+#   - X_bout.jld is written next to each X.jld: one box per bout, to check the bouts
+#     visually in USV_registration_GUI (it finds X.h5 for it). Overwritten on each run.
 #
 # Interactive (file selector window):
 #   julia --project=. scripts/bouts_from_jld.jl          (or double-click run_bouts.bat)
@@ -107,3 +109,5 @@ println("\nWritten to $outdir:")
 println("  syllable_bouts.csv  bout of each syllable, ISI before it", isempty(with_h5) ? "" : ", acoustic features")
 println("  bouts.csv           one row per bout")
 println("  files.csv           one row per recording")
+println("\nBout boxes for the GUI (open to check the bouts on the spectrogram):")
+foreach(f -> println("  ", f.bout_jld), files)

@@ -55,6 +55,11 @@ Output in `bouts_out` next to the first file: `syllable_bouts.csv` (bout of each
 ISI before it, acoustic features), `bouts.csv` (one row per bout: syllables, duration,
 rate, ISI, duty cycle) and `files.csv` (one row per recording: length, counts, rates).
 
+**Checking bouts visually:** `X_bout.jld` is written next to each `X.jld`, with one box per
+bout (first onset → last offset, same bouts as `bouts.csv`). Open it in
+USV_registration_GUI: it loads `X.h5` with it (needs the GUI version with `h5_for_jld`).
+Selecting an `X_bout.jld` in the bout step counts as `X`. It is overwritten on each run.
+
 Command line: `julia --project=. scripts/bouts_from_jld.jl a.jld b.h5 --channel=2 --threshold=150 --outdir=out`
 
 ## Running
