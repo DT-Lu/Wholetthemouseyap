@@ -8,7 +8,7 @@ USVPipeline — detection, bout segmentation, per-syllable features and individu
 """
 module USVPipeline
 
-using FFTW, Statistics, LinearAlgebra, Random, WAV, CSV
+using FFTW, Statistics, LinearAlgebra, Random, WAV, CSV, HDF5
 using Flux, Optimisers, ChainRulesCore
 
 include("audio.jl")
@@ -18,14 +18,14 @@ include("features.jl")
 include("speaker.jl")
 include("analysis.jl")
 
-export load_audio, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
+export load_audio, load_wavesurfer, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
        DetectParams, USVEvent, detect_usv,
        isis, isi_threshold, segment_bouts, bout_table,
        FeatureParams, syllable_features,
        BoutSample, bout_logspec, log_floor, channel_correct, fit_standardizer, standardize,
        TrainParams, train_embedder, embed, nap_fit, nap_apply, postprocess,
        eer, verification_eval, batch_leak, closed_set_accuracy,
-       PipelineParams, FileResult, process_signal, read_manifest, run_manifest,
+       PipelineParams, FileResult, process_signal, run_files, compare_files,
        assemble_tables, batch_center, compare_groups, bout_samples
 
 end

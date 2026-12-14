@@ -1,14 +1,56 @@
 # Audio I/O and band-limited STFT.
 
 """
-    load_audio(path) -> (x::Vector{Float64}, fs::Float64)
+    load_audio(path; channel=1) -> (x::Vector{Float64}, fs::Float64)
 
-Read a WAV file and mix it down to mono.
+Read one recording as a mono signal.
+  * `.h5`  WaveSurfer file: analog input `channel` (1-based), scaled to volts.
+  * `.wav` mixed down to mono (`channel` ignored).
 """
-function load_audio(path::AbstractString)
+function load_audio(path::AbstractString; channel::Int=1)
+    if lowercase(splitext(path)[2]) in (".h5", ".hdf5")
+        return load_wavesurfer(path; channel)
+    end
     y, fs = wavread(path)
     x = size(y, 2) == 1 ? vec(Float64.(y)) : vec(mean(Float64.(y); dims=2))
     return x, Float64(fs)
+end
+
+"""
+    load_wavesurfer(path; channel=1, fs_default=250e3) -> (x, fs)
+
+Read one analog channel from a WaveSurfer `.h5` recording (same layout and scaling as
+`loadNIDAQdataFromh5` in USV_registration_GUI). The first `sweep_*` group in the file is
+used. `fs` comes from `header/AcquisitionSampleRate` when present, else `fs_default`.
+"""
+function load_wavesurfer(path::AbstractString; channel::Int=1, fs_default::Real=250e3)
+    h5open(path, "r") do fid
+        sweeps = sort(filter(k -> startswith(k, "sweep_"), keys(fid)))
+        isempty(sweeps) && error("$path: no sweep_* group (not a WaveSurfer file?)")
+        raw = read(fid[sweeps[1]]["analogScans"])
+        hdr = fid["header"]
+        scales = vec(Float64.(read(hdr["AIChannelScales"])))
+        coefs = Float64.(read(hdr["AIScalingCoefficients"]))
+        nch = length(scales)
+        # orient as (scans × channels) and (coefficients × channels)
+        data = size(raw, 2) == nch ? raw : permutedims(raw)
+        sc = size(coefs, 2) == nch ? coefs : permutedims(coefs)
+        1 <= channel <= nch || error("$path: channel $channel requested, file has $nch")
+        fs = haskey(hdr, "AcquisitionSampleRate") ?
+             Float64(only(vec(read(hdr["AcquisitionSampleRate"])))) : Float64(fs_default)
+        # ADC counts → volts: polynomial in counts (Horner), divided by the channel scale
+        c = @view sc[:, channel]
+        x = Vector{Float64}(undef, size(data, 1))
+        @inbounds for i in eachindex(x)
+            v = Float64(data[i, channel])
+            acc = c[end]
+            for k in length(c)-1:-1:1
+                acc = c[k] + v * acc
+            end
+            x[i] = acc / scales[channel]
+        end
+        return x, fs
+    end
 end
 
 """

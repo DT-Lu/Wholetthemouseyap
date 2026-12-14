@@ -11,10 +11,11 @@ discrimination for mouse USVs, in Julia.
   src/bouts.jl           Part 1b  ISI threshold (Otsu on log-ISI) + bout segmentation
   src/features.jl        Part 3a  contour (Legendre) + jitter / shimmer / HNR analogues
   src/speaker.jl         Part 2   ECAPA-lite embedder, batch-effect correction, evaluation
-  src/analysis.jl        Part 3b  manifest runner, CSV output, signed group comparisons
+  src/analysis.jl        Part 3b  file runner, two-file comparison, signed group comparisons
   scripts/validate_contour.jl   contour features vs pseudodata ground truth (axis_project)
   scripts/simulate.jl           synthetic multi-mouse / multi-day recordings
   scripts/demo_synthetic.jl     end-to-end check of all three parts
+  scripts/compare_h5.jl         compare two recordings (.h5 / .wav), B − A per feature
 ```
 
 ## Running
@@ -23,18 +24,28 @@ discrimination for mouse USVs, in Julia.
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=. scripts/validate_contour.jl /path/to/axis_project/pseudodata_261030
 julia --project=. -t 4 scripts/demo_synthetic.jl /path/to/scratch_dir
+julia --project=. scripts/compare_h5.jl A.h5 B.h5 2 out   # mic on analog channel 2
 ```
 
 On real data:
 
 ```julia
 include("src/USVPipeline.jl"); using .USVPipeline
-# manifest.csv: path, mouse_id, batch_id, group   (mouse_id/batch_id as integers)
-results, syl, bts, info = run_manifest("manifest.csv"; outdir="out")
+# two WaveSurfer recordings, mic on analog channel 2: B − A per feature
+table, results, syl, bts, info = compare_files("A.h5", "B.h5"; channel=2, outdir="out")
+
+# several recordings: pass paths, or NamedTuples with metadata (no manifest file)
+files = [(path="m1_ctrl.h5", mouse_id=1, batch_id=1, group="control"),
+         (path="m2_trt.h5",  mouse_id=2, batch_id=1, group="treated"), ...]
+results, syl, bts, info = run_files(files; channel=2, outdir="out")
 compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, animal-level CI
 ```
 
 ## Design notes
+
+- **Two-file comparison is descriptive.** `compare_files` bootstraps syllables within each
+  recording, so its CI says how different these two files are, not whether the animals or
+  conditions differ. With one recording per side, there is no animal-level replication.
 
 - **Batches must be crossed with mice.** `batch_id` is the recording condition (day,
   rig, mic). Batch CMN, the adversarial head and NAP all estimate the condition effect
