@@ -21,6 +21,12 @@
 #   harmonic_ratio_db : energy at 2f relative to f (frames where 2f < band top / Nyquist)
 #   ridge_spread_khz  : energy-weighted spectral spread around the ridge (broadband-ness)
 #   flatness          : Wiener entropy of the noise-subtracted call band
+#   amp_mean_db       : mean amplitude of the call, dB re 1 signal unit (1 V for WaveSurfer
+#                       .h5, full scale for .wav). Per frame: RMS amplitude of the ridge
+#                       (± harm_halfwidth bins) after subtracting the noise floor; averaged
+#                       linearly over valid frames, then converted to dB. Absolute level:
+#                       depends on mic gain, distance and orientation, so compare within a
+#                       rig/session or after `batch_center`.
 
 Base.@kwdef struct FeatureParams
     spec::SpecParams = SpecParams(nfft=512, hop=64, fmin=25e3, fmax=150e3)
@@ -37,7 +43,7 @@ const _NAN_FEATURES = (n_valid_frames=0, snr_db=NaN, f_mean_khz=NaN, f_min_khz=N
     f_max_khz=NaN, bandwidth_khz=NaN, c0_khz=NaN, c1_khz=NaN, c2_khz=NaN,
     center_khz=NaN, sweep_khz=NaN, arch_khz=NaN, fit_rmse_khz=NaN, n_jumps=0,
     jitter_rap_pct=NaN, shimmer_apq3_pct=NaN, shimmer_local_db=NaN, hnr_db=NaN,
-    harmonic_ratio_db=NaN, ridge_spread_khz=NaN, flatness=NaN)
+    harmonic_ratio_db=NaN, ridge_spread_khz=NaN, flatness=NaN, amp_mean_db=NaN)
 
 """
     syllable_features(x, fs, ev; fp=FeatureParams(), floor=noise_floor(x, fs, fp.spec))
@@ -60,6 +66,7 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
 
     f = fill(NaN, nt); A = fill(NaN, nt); snr = fill(NaN, nt)
     hnr = fill(NaN, nt); hr = fill(NaN, nt); spread = fill(NaN, nt); flat = fill(NaN, nt)
+    amp = fill(NaN, nt)
     for c in 1:nt
         wr = @view W[rsel, c]
         kk = argmax(wr)
@@ -79,6 +86,7 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
 
         E = max.(@view(S[:, c]) .- floor, 0.0)          # call energy above background
         H1 = sum(@view E[lo:hi])
+        amp[c] = sqrt(2H1 / p.nfft)                     # RMS amplitude (S = |X|²/Σw², one-sided)
         H = H1
         k2 = searchsortedfirst(freqs, 2 * freqs[k])
         if k2 + h <= nb && abs(freqs[min(k2, nb)] - 2freqs[k]) <= df
@@ -130,5 +138,6 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
             shimmer_apq3_pct=100 * nanmean(shim) / mean(Av),
             shimmer_local_db=nanmean(shim_db),
             hnr_db=nanmedian(hnr[v]), harmonic_ratio_db=nanmedian(hr[v]),
-            ridge_spread_khz=nanmedian(spread[v]), flatness=nanmedian(flat[v]))
+            ridge_spread_khz=nanmedian(spread[v]), flatness=nanmedian(flat[v]),
+            amp_mean_db=20log10(mean(amp[v]) + tiny))
 end

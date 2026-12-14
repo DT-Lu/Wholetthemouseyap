@@ -40,7 +40,7 @@ loaded.
 
 - Bouts always come from the `.jld` syllable timestamps.
 - If the `.h5` is there, each annotated syllable also gets acoustic features (contour,
-  jitter/shimmer/HNR, …, measured between its onset and offset), and the recording gets
+  jitter/shimmer/HNR, mean amplitude, …, measured between its onset and offset), and the recording gets
   its length and syllables / bouts per minute.
 - An `.h5` without a `.jld` is skipped (nothing annotated).
 
@@ -104,6 +104,10 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
   (512 samples = 1.7 ms). Jitter and shimmer include estimator noise and so depend on SNR:
   keep `snr_db` as a covariate. HNR is computed on noise-floor-subtracted energy, so it
   describes the call, not the recording SNR.
+- **`amp_mean_db`** is the call's mean amplitude in dB re 1 V (WaveSurfer `.h5`; re full
+  scale for `.wav`): RMS of the ridge after removing the noise floor, averaged over the
+  call. It is an absolute level, so it depends on gain, mic distance and head direction:
+  compare it within one rig/session, or after `batch_center`.
 - **Contour coefficients** follow the generator's convention exactly:
   `center = c0`, `sweep = 2·c1`, `arch = −1.5·c2`.
 - **Level- and spectrum-shape features are channel-sensitive** (harmonic ratio especially:

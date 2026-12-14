@@ -65,7 +65,7 @@ end
 
 const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :arch_khz,
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
-    :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db)
+    :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db, :amp_mean_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
     :cv_isi, :duty_cycle)
 
