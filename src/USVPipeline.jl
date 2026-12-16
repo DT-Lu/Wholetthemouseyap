@@ -5,7 +5,7 @@ USVPipeline — detection, bout segmentation, per-syllable features and individu
   Part 1  detect.jl, bouts.jl   detection (USV "VAD") + ISI-based bout segmentation
   Part 2  speaker.jl            ECAPA-lite embedder, batch-effect correction, evaluation
   Part 3  features.jl, analysis.jl  contour + jitter/shimmer/HNR analogues, signed comparisons
-  Annot.  annotations.jl        bouts from manual GUI annotations (.jld)
+  Annot.  annotations.jl        recording sources: audio + syllable / bout annotations (.jld)
 """
 module USVPipeline
 
@@ -17,8 +17,8 @@ include("detect.jl")
 include("bouts.jl")
 include("features.jl")
 include("speaker.jl")
-include("analysis.jl")
 include("annotations.jl")
+include("analysis.jl")
 
 export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
        DetectParams, USVEvent, detect_usv,
@@ -27,8 +27,9 @@ export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, Spe
        BoutSample, bout_logspec, log_floor, channel_correct, fit_standardizer, standardize,
        TrainParams, train_embedder, embed, nap_fit, nap_apply, postprocess,
        eer, verification_eval, batch_leak, closed_set_accuracy,
-       PipelineParams, FileResult, process_signal, run_files, compare_files,
+       PipelineParams, FileResult, process_signal, process_recording, bout_ids, run_files, compare_files,
+       file_table,
        assemble_tables, batch_center, compare_groups, bout_samples,
-       read_jld_syllables, pair_annotation_files, bouts_from_jld
+       read_jld_syllables, read_jld_bouts, recording_sources, pair_annotation_files, bouts_from_jld
 
 end

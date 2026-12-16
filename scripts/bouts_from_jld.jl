@@ -1,17 +1,17 @@
-# Bouts from manually registered syllables (.jld files saved by USV_registration_GUI).
+# Bouts (and features) for a set of recordings, from annotations where they exist.
 #
-# Select .jld and/or .h5 files: like the GUI, X.jld and X.h5 in the same folder belong
-# together, so selecting either one (or both) loads the pair.
-#   - bouts always come from the .jld syllable timestamps
-#   - if the .h5 is there, each syllable also gets acoustic features (measured between
-#     its annotated onset and offset), plus recording length and calls / bouts per minute
-#   - an .h5 without a .jld is skipped (nothing annotated)
+# Select any files of the recordings: X.h5 (WaveSurfer) or X.wav, X.jld, X_bouts.jld are
+# grouped by name, so selecting one finds the others next to it. Per recording:
+#   syllables  from X.jld (GUI syllable boxes) if it exists, else detected from the audio
+#   bouts      from X_bouts.jld (bout boxes) if it exists, else from the ISI threshold
+#   features   for every syllable when the audio is there (else timestamps only)
 #
 # Interactive (file selector window):
 #   julia --project=. scripts/bouts_from_jld.jl          (or double-click run_bouts.bat)
 #   1. select files (Ctrl/Shift-click for several)
-#   2. type the mic channel (asked only if an .h5 was found; Enter = 1)
+#   2. type the mic channel (asked only if audio was found; Enter = 1)
 #   3. type a bout threshold in ms, or press Enter to choose it automatically
+#      (asked only if some recording has no X_bouts.jld)
 #   Results go to a folder next to the first file: bouts_out
 #
 # Command line:
@@ -49,18 +49,21 @@ optval(k) = (i = findfirst(a -> startswith(a, "--$k="), opts); i === nothing ? n
 interactive = isempty(paths)
 
 if interactive
-    println("Select .jld and/or .h5 file(s) in the window that just opened (Ctrl/Shift-click for several)")
-    paths = pick_multi_file(; filterlist="jld,h5")
+    println("Select .h5 / .wav / .jld file(s) in the window that just opened (Ctrl/Shift-click for several)")
+    paths = pick_multi_file(; filterlist="jld,h5,hdf5,wav")
     isempty(paths) && (println("Cancelled."); exit(1))
 end
 
-pairs = pair_annotation_files(paths)
-println("\nFiles:")
-for p in pairs
-    @printf("  %-28s .jld %-4s .h5 %-4s %s\n", p.name, p.jld === nothing ? "—" : "✓", p.h5 === nothing ? "—" : "✓",
-            p.jld === nothing ? "(skipped: not annotated)" : p.h5 === nothing ? "(timestamps only)" : "")
+srcs = recording_sources(paths)
+println("\nRecordings:")
+mark(x) = x === nothing ? "—" : "✓"
+for s in srcs
+    @printf("  %-28s audio %-2s .jld %-2s _bouts.jld %-2s  syllables %-9s bouts %s\n", s.name, mark(s.audio),
+            mark(s.jld), mark(s.bouts), s.jld === nothing ? "detected" : "annotated",
+            s.bouts === nothing ? "ISI threshold" : "annotated")
 end
-with_h5 = [p.h5 for p in pairs if p.jld !== nothing && p.h5 !== nothing]
+with_h5 = [s.audio for s in srcs if s.audio !== nothing && lowercase(splitext(s.audio)[2]) in (".h5", ".hdf5")]
+need_thr = any(s -> s.bouts === nothing, srcs)
 
 if interactive
     channel = 1
@@ -69,9 +72,9 @@ if interactive
         c = ask("Microphone channel (1–$n) [Enter = 1]: ", s -> (v = tryparse(Int, s); v !== nothing && 1 <= v <= n ? v : nothing))
         channel = something(c, 1)
     end
-    t = ask("Bout threshold in ms [Enter = automatic]: ", s -> (v = tryparse(Float64, s); v !== nothing && v > 0 ? v : nothing))
+    t = need_thr ? ask("Bout threshold in ms [Enter = automatic]: ", s -> (v = tryparse(Float64, s); v !== nothing && v > 0 ? v : nothing)) : nothing
     threshold = t === nothing ? nothing : t / 1000
-    first_dir = dirname(something(pairs[1].jld, pairs[1].h5))
+    first_dir = dirname(something(srcs[1].jld, srcs[1].audio))
     outdir = joinpath(first_dir, "bouts_out")
 else
     c = optval("channel"); channel = c === nothing ? 1 : parse(Int, c)
@@ -83,7 +86,9 @@ println()
 syl, bts, files, info = bouts_from_jld(paths; channel, threshold, outdir)
 
 println()
-if info.method == :fixed
+if info.method == :annotated
+    println("All bouts annotated (X_bouts.jld): no threshold used")
+elseif info.method == :fixed
     @printf("Bout threshold %.0f ms (given)\n", 1000info.threshold_s)
 elseif info.method == :otsu
     @printf("Bout threshold %.0f ms (automatic: valley of the ISI histogram, separability η = %.2f)\n",
@@ -102,8 +107,9 @@ for f in files
             med([r.n_syllables for r in b]), med([r.duration_s for r in b]), med([r.mean_isi_ms for r in b]),
             f.recording_s / 60, f.syllables_per_min, f.bouts_per_min)
 end
-println("(medians over bouts; rec/rates need the .h5)")
+println("(medians over bouts; rec/rates need the audio)")
 println("\nWritten to $outdir:")
-println("  syllable_bouts.csv  bout of each syllable, ISI before it", isempty(with_h5) ? "" : ", acoustic features")
-println("  bouts.csv           one row per bout")
-println("  files.csv           one row per recording")
+println("  syllables.csv  one row per syllable: bout (0 = outside annotated bouts), ISI before it",
+        isempty(with_h5) ? "" : ", acoustic features")
+println("  bouts.csv      one row per bout")
+println("  files.csv      one row per recording, with the source of syllables and bouts")

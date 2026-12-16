@@ -87,15 +87,26 @@ function segment_bouts(events::AbstractVector{USVEvent}, thr::Real)
 end
 
 """
+    bout_table(events, ids; bounds=nothing) -> rows
+
 Per-bout summary rows (timing features kept separately from spectral features).
+Without `bounds`, a bout spans its first onset to its latest offset. With `bounds`
+(annotated bouts, vector of (onset, offset)), bout `j` spans `bounds[j]` and holds the
+events with `ids .== j` (it may hold none); events with id 0 are outside every bout.
 `ibi_before_s` / `ibi_after_s`: silence between this bout and the previous / next one
 (onset − previous bout's offset); NaN for the first / last bout of a file.
 """
-function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int})
+function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int}; bounds=nothing)
     rows = NamedTuple[]
-    bs = unique(ids)
-    on = [minimum(e.onset for e in events[ids .== b]) for b in bs]
-    off = [maximum(e.offset for e in events[ids .== b]) for b in bs]
+    if bounds === nothing
+        bs = unique(ids)
+        on = [minimum(e.onset for e in events[ids .== b]) for b in bs]
+        off = [maximum(e.offset for e in events[ids .== b]) for b in bs]
+    else
+        bs = collect(1:length(bounds))
+        on, off = first.(bounds), last.(bounds)
+    end
+    nanmean(v) = isempty(v) ? NaN : mean(v)
     for (j, b) in enumerate(bs)
         ev = events[ids .== b]
         g = isis(ev)
@@ -103,10 +114,10 @@ function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int})
         span = off[j] - on[j]
         push!(rows, (bout=b, onset=on[j], offset=off[j], n_syllables=length(ev),
                      duration_s=span, syllable_rate_hz=length(ev) / span,
-                     mean_syll_dur_ms=1000mean(durs),
-                     mean_isi_ms=isempty(g) ? NaN : 1000mean(g),
+                     mean_syll_dur_ms=1000nanmean(durs),
+                     mean_isi_ms=1000nanmean(g),
                      cv_isi=length(g) < 2 ? NaN : std(g) / mean(g),
-                     duty_cycle=min(sum(durs) / span, 1.0),
+                     duty_cycle=isempty(durs) ? 0.0 : min(sum(durs) / span, 1.0),
                      ibi_before_s=j == 1 ? NaN : on[j] - off[j-1],
                      ibi_after_s=j == length(bs) ? NaN : on[j+1] - off[j]))
     end

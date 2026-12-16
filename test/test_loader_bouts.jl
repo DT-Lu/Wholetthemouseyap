@@ -1,7 +1,7 @@
 # WaveSurfer loader, overlapping-box bouts, inter-bout interval and slope.
 #   julia --project=. test/test_loader_bouts.jl
 # Optional: WAVESURFER_TESTDATA=<path to wavesurfer/+ws/+test> also checks real WaveSurfer files.
-using Test, HDF5, JLD, Statistics
+using Test, HDF5, JLD, Statistics, WAV
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline
 
@@ -93,4 +93,57 @@ end
         ft = syllable_features(x, fs, USVEvent(on, on + dur, NaN, NaN))
         @test ft.slope_khz_per_s ≈ (f1 - f0) / 1000 / dur rtol = 0.1
     end
+end
+
+@testset "sources: annotated syllables / bouts win over detection" begin
+    fs = 250e3
+    calls = [(0.10, 0.03), (0.16, 0.03), (0.22, 0.03), (0.80, 0.03), (0.86, 0.03)]   # 2 bouts
+    t = 0:1/fs:1.2
+    x = 1e-3 .* randn(length(t))
+    for (on, d) in calls
+        for (i, τ) in enumerate(t)
+            on <= τ <= on + d && (x[i] += 0.3sin(2π * (60e3 + 20e3 * (τ - on) / d) * (τ - on)))
+        end
+    end
+    d = mktempdir()
+    for n in ("A", "B", "C")
+        wavwrite(x, joinpath(d, n * ".wav"); Fs=fs, nbits=16, compression=WAV.WAVE_FORMAT_PCM)
+    end
+    # A: 3 annotated syllables (detection would find 5) → must use the annotation
+    JLD.save(joinpath(d, "A.jld"), "liness", [USVBox(c[1], 0, c[1] + c[2], 1) for c in calls[1:3]])
+    # C: annotated syllables + one annotated bout covering the first three; the 4th/5th are strays
+    JLD.save(joinpath(d, "C.jld"), "liness", [USVBox(c[1], 0, c[1] + c[2], 1) for c in calls])
+    JLD.save(joinpath(d, "C_bouts.jld"), "liness", [USVBox(0.09, 0, 0.26, 1)])
+    # D: annotation only, no audio
+    JLD.save(joinpath(d, "D.jld"), "liness", [USVBox(c[1], 0, c[1] + c[2], 1) for c in calls])
+
+    srcs = recording_sources(joinpath.(d, ["A.wav", "A.jld", "B.wav", "C_bouts.jld", "D.jld"]))
+    @test [s.name for s in srcs] == ["A", "B", "C", "D"]
+    @test srcs[3].audio == joinpath(d, "C.wav") && srcs[3].jld !== nothing && srcs[3].bouts !== nothing
+    @test srcs[4].audio === nothing
+
+    out = joinpath(d, "out")
+    results, syl, bts, info = run_files([s.audio === nothing ? s.jld : s.audio for s in srcs];
+                                        threshold=0.2, outdir=out)
+    src_of(n) = only(r for r in results if r.meta.file == n)
+    @test length(src_of("A").events) == 3 && src_of("A").meta.syllable_source == "annotated"
+    @test src_of("B").meta.syllable_source == "detected" && length(src_of("B").events) == 5
+    @test src_of("C").meta.bout_source == "annotated"
+    @test [r.bout for r in syl if r.file == "C"] == [1, 1, 1, 0, 0]
+    cb = [r for r in bts if r.file == "C"]
+    @test length(cb) == 1 && cb[1].onset == 0.09 && cb[1].offset == 0.26 && cb[1].n_syllables == 3
+    @test [r.bout for r in syl if r.file == "B"] == [1, 1, 1, 2, 2]
+    @test count(r -> r.file == "B", bts) == 2
+    @test [r.ibi_before_s for r in bts if r.file == "B"][2] ≈ 0.55 atol = 0.01
+    @test all(isnan(r.center_khz) for r in syl if r.file == "D")       # no audio → no features
+    @test all(!isnan(r.center_khz) for r in syl if r.file == "A")
+    @test isfile(joinpath(out, "files.csv"))
+    ft = file_table(results, syl, bts)
+    @test only(r.n_outside_bouts for r in ft if r.file == "C") == 2
+
+    # compare: annotated A vs detected B, through any file of each recording
+    table, = compare_files(joinpath(d, "A.jld"), joinpath(d, "B.wav"); nboot=200)
+    row(f) = only(r for r in table if r.feature == f && r.level == "recording")
+    @test row("n_syllables").median_a == 3 && row("n_syllables").median_b == 5
+    @test any(r -> r.feature == "slope_khz_per_s", table) && any(r -> r.feature == "ibi_before_s", table)
 end

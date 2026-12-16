@@ -17,46 +17,63 @@ discrimination for mouse USVs, in Julia.
   scripts/demo_synthetic.jl     end-to-end check of all three parts
   scripts/compare_h5.jl         compare two recordings (.h5 / .wav), B − A per feature
   run_compare.bat               Windows: double-click → file selectors → comparison
-  src/annotations.jl            bouts from manual annotations (.jld from USV_registration_GUI)
+  src/annotations.jl            recording sources: audio + syllable / bout annotations (.jld, X_bouts.jld)
   scripts/bouts_from_jld.jl     bout segmentation of annotated syllables (+ features from .h5)
   run_bouts.bat                 Windows: double-click → select .jld / .h5 files → bouts
 ```
+
+## Which syllables and bouts are used
+
+Every recording `X` is found by name in one folder. You can select any one of its files
+(`X.h5` or `X.wav`, `X.jld`, `X_bouts.jld`) and the others are picked up:
+
+| files present | syllables | bouts |
+|---|---|---|
+| `X.h5` only | detected automatically | ISI threshold |
+| `X.h5` + `X.jld` | `X.jld` (no automatic detection) | ISI threshold |
+| `X.h5` + `X.jld` + `X_bouts.jld` | `X.jld` | `X_bouts.jld` |
+| `X.h5` + `X_bouts.jld` | detected automatically | `X_bouts.jld` |
+| `X.jld` (± `X_bouts.jld`), no audio | `X.jld` | as above; no acoustic features |
+
+- `X_bouts.jld` holds bout boxes in the same format as the GUI's syllable boxes (`x1`, `x2` =
+  bout onset / offset in s). Each syllable goes to the bout that contains its midpoint.
+  A syllable outside every annotated bout gets `bout = 0`: it stays in `syllables.csv`, is
+  left out of bout statistics, and is counted in `files.csv` (`n_outside_bouts`).
+- The ISI threshold is chosen once per run, from the recordings without `X_bouts.jld`.
+- `files.csv` records, per recording, where its syllables and bouts came from
+  (`syllable_source`, `bout_source`).
+
+The same rules apply to the comparison and to the bout script below; both write
+`syllables.csv`, `bouts.csv` and `files.csv`.
 
 ## Comparing two recordings (file selector)
 
 1. First time only, in a terminal in this folder: `julia --project=. -e "using Pkg; Pkg.instantiate()"`
 2. Double-click `run_compare.bat` (Windows), or run `julia --project=. scripts/compare_h5.jl`
-3. Pick recording **A** (reference), then recording **B** in the windows that open
+3. Pick recording **A** (reference), then recording **B** in the windows that open (any of
+   `X.h5`, `X.wav`, `X.jld`, `X_bouts.jld`)
 4. Type the microphone channel (Enter = 1)
 
-The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `compare.csv`
-are saved in a folder next to A: `compare_<A>_vs_<B>`.
+The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `files.csv`,
+`compare.csv` are saved in a folder next to A: `compare_<A>_vs_<B>`.
 
-## Bouts from manual annotations (.jld)
-
-Uses the syllable boxes you registered in USV_registration_GUI. Like the GUI, `X.jld` and
-`X.h5` in the same folder belong together: select either one (or both) and the pair is
-loaded.
-
-- Bouts always come from the `.jld` syllable timestamps.
-- If the `.h5` is there, each annotated syllable also gets acoustic features (contour,
-  jitter/shimmer/HNR, …, measured between its onset and offset), and the recording gets
-  its length and syllables / bouts per minute.
-- An `.h5` without a `.jld` is skipped (nothing annotated).
+## Bouts for a set of recordings
 
 1. Double-click `run_bouts.bat` (or `julia --project=. scripts/bouts_from_jld.jl`)
-2. Select `.jld` and/or `.h5` files (Ctrl/Shift-click). Select all recordings of a dataset
-   together: their ISIs are pooled to choose one threshold.
-3. Type the mic channel (asked only if an `.h5` was found; Enter = 1)
+2. Select the files (Ctrl/Shift-click). Select all recordings of a dataset together: their
+   ISIs are pooled to choose one threshold.
+3. Type the mic channel (asked only if audio was found; Enter = 1)
 4. Type a bout threshold in ms, or press Enter to choose it automatically (valley of the
-   log-ISI histogram; 250 ms if the histogram is not bimodal)
+   log-ISI histogram; 250 ms if the histogram is not bimodal). Not asked when every
+   recording has `X_bouts.jld`.
 
-Output in `bouts_out` next to the first file: `syllable_bouts.csv` (bout of each syllable,
+Output in `bouts_out` next to the first file: `syllables.csv` (bout of each syllable,
 ISI before it, acoustic features), `bouts.csv` (one row per bout: syllables, duration,
-rate, ISI, duty cycle, silence before / after the bout `ibi_before_s` / `ibi_after_s`) and `files.csv` (one row per recording: length, counts, rates).
+rate, ISI, duty cycle, silence before / after the bout `ibi_before_s` / `ibi_after_s`) and
+`files.csv` (one row per recording: sources, length, counts, rates).
 
-Overlapping boxes (a short box drawn inside a long one) are allowed: each gap is measured
-from the latest offset so far, so the inner box cannot split a bout.
+Overlapping syllable boxes (a short box drawn inside a long one) are allowed: each gap is
+measured from the latest offset so far, so the inner box cannot split a bout.
 
 Command line: `julia --project=. scripts/bouts_from_jld.jl a.jld b.h5 --channel=2 --threshold=150 --outdir=out`
 
