@@ -148,19 +148,21 @@ end
     @test any(r -> r.feature == "slope_khz_per_s", table) && any(r -> r.feature == "ibi_before_s", table)
 end
 
-@testset "syllable frequency vs bout median" begin
+@testset "syllable frequency vs recording median" begin
     f = [60.0, 62.0, 70.0, NaN, 80.0, 90.0, 55.0]
-    ids = [1, 1, 1, 1, 2, 2, 0]
-    st = bout_freq_stats(f, ids)
-    @test st.dev[1:3] ≈ [-2.0, 0.0, 8.0]           # bout 1 median = 62
-    @test isnan(st.dev[4]) && isnan(st.dev[7])      # NaN frequency, outside every bout
-    @test st.bout[1].f_bout_median_khz == 62.0 && st.bout[1].n_f_valid == 3
-    @test st.bout[1].f_dev_mad_khz ≈ 10 / 3
-    @test st.bout[1].f_dev_pct ≈ 100 * (10 / 3) / 62
-    @test st.bout[2].f_dev_mad_khz ≈ 5.0
+    ids = [1, 1, 1, 1, 2, 2, 0]                     # last syllable outside every bout
+    st = freq_deviation(f, ids)
+    @test st.ref == 66.0                            # median of all 6 valid, stray included
+    @test st.dev[[1, 2, 3, 5, 6, 7]] ≈ [-6, -4, 4, 14, 24, -11]
+    @test isnan(st.dev[4])
+    @test st.abs_pct[1] ≈ 100 * 6 / 66
+    @test st.bout[1].f_bout_median_khz == 62.0 && st.bout[1].f_bout_offset_khz == -4.0
+    @test st.bout[1].f_dev_mad_khz ≈ 14 / 3 && st.bout[1].n_f_valid == 3
+    @test st.bout[2].f_dev_mad_khz ≈ 19.0 && st.bout[2].f_dev_pct ≈ 100 * 19 / 66
     @test !haskey(st.bout, 0)
-    single = bout_freq_stats([70.0], [1])
-    @test isnan(single.dev[1]) && isnan(single.bout[1].f_dev_mad_khz)
+    @test st.rec.f_rec_median_khz == 66.0 && st.rec.f_dev_mad_khz ≈ 63 / 6 && st.rec.n_f_valid == 6
+    one = freq_deviation([70.0, NaN], [1, 1])
+    @test isnan(one.ref) && isnan(one.dev[1]) && isnan(one.bout[1].f_dev_mad_khz)
 end
 
 @testset "annotation lookup from the audio file alone" begin
