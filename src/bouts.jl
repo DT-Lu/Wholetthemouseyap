@@ -29,7 +29,9 @@ end
         -> (threshold_s, info)
 
 Otsu threshold on log10(ISI). Falls back to `default` (s) when there are too few ISIs
-or the distribution is not clearly bimodal (Otsu separability η < `min_separability`).
+or the distribution is not clearly bimodal. Requires Otsu separability ≥
+`min_separability` and a valley in a smoothed histogram at most 80% of the
+smaller peak. This is a conservative histogram heuristic, not a modality test.
 """
 function isi_threshold(isi::AbstractVector{<:Real}; default=0.25, min_n=30, nbins=60,
                        min_separability=0.5)
@@ -67,7 +69,24 @@ function isi_threshold(isi::AbstractVector{<:Real}; default=0.25, min_n=30, nbin
     if η < min_separability
         return default, (method=:default, reason="not bimodal (η=$(round(η; digits=2)))", eta=η, otsu=thr)
     end
-    return thr, (method=:otsu, reason="", eta=η, otsu=thr)
+    # High Otsu separability alone also occurs for a single Gaussian peak.
+    # Smooth sampling noise, then require a substantial dip between the two
+    # maxima on opposite sides of the Otsu split.
+    smooth = copy(h)
+    for _ in 1:2
+        smooth = [mean(@view smooth[max(1, i-2):min(nbins, i+2)]) for i in 1:nbins]
+    end
+    left = argmax(@view smooth[1:best_k])
+    right = best_k + argmax(@view smooth[best_k+1:nbins])
+    valley = left + argmin(@view smooth[left:right]) - 1
+    if right - left < 3 || valley == left || valley == right ||
+       smooth[valley] > 0.8 * min(smooth[left], smooth[right])
+        return default, (method=:default, reason="no clear log-ISI valley", eta=η, otsu=thr)
+    end
+    # Centre a flat valley rather than selecting its first empty bin.
+    lows = findall(==(smooth[valley]), @view smooth[left:right])
+    valley_center = (centers[left + first(lows) - 1] + centers[left + last(lows) - 1]) / 2
+    return 10^valley_center, (method=:otsu, reason="", eta=η, otsu=thr)
 end
 
 """
@@ -84,6 +103,17 @@ function segment_bouts(events::AbstractVector{USVEvent}, thr::Real)
         ids[i] = b
     end
     return ids
+end
+
+# Length of the union of event intervals, clipped to the bout bounds.
+function active_duration(events, onset, offset)
+    total, last_off = 0.0, onset
+    for e in sort(collect(events); by=e -> e.onset)
+        a, b = max(onset, e.onset), min(offset, e.offset)
+        total += max(0.0, b - max(a, last_off))
+        last_off = max(last_off, b)
+    end
+    return total
 end
 
 """
@@ -117,7 +147,7 @@ function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int}; 
                      mean_syll_dur_ms=1000nanmean(durs),
                      mean_isi_ms=1000nanmean(g),
                      cv_isi=length(g) < 2 ? NaN : std(g) / mean(g),
-                     duty_cycle=isempty(durs) ? 0.0 : min(sum(durs) / span, 1.0),
+                     duty_cycle=span > 0 ? active_duration(ev, on[j], off[j]) / span : NaN,
                      ibi_before_s=j == 1 ? NaN : on[j] - off[j-1],
                      ibi_after_s=j == length(bs) ? NaN : on[j+1] - off[j]))
     end

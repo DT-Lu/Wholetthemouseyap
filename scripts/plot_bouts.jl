@@ -65,12 +65,19 @@ syls, bouts, recs = readcsv("syllables.csv"), readcsv("bouts.csv"), readcsv("fil
 o[:files] === nothing || filter!(r -> any(p -> occursin(p, r.file), o[:files]), recs)
 isempty(recs) && error("no recordings to plot")
 num(v) = v === missing ? NaN : Float64(v)
+# Older result folders have no file_index. Refuse ambiguous legacy names.
+indexed = all(r -> hasproperty(r, :file_index), vcat(recs, syls, bouts))
+if !indexed && length(unique(r.file for r in recs)) != length(recs)
+    error("ambiguous recording names in legacy CSVs; rerun the pipeline to add file_index")
+end
+recording_key(r) = indexed ? r.file_index : r.file
+name_counts = Dict(n => count(r -> r.file == n, recs) for n in unique(r.file for r in recs))
 
 # ── ISI histogram (recordings with ISI-threshold bouts) ──────────────
 isi_recs = [r for r in recs if r.bout_source == "isi"]
 if !isempty(isi_recs)
-    names = Set(r.file for r in isi_recs)
-    gaps = [num(s.isi_before_ms) / 1000 for s in syls if s.file in names]
+    names = Set(recording_key(r) for r in isi_recs)
+    gaps = [num(s.isi_before_ms) / 1000 for s in syls if recording_key(s) in names]
     lg = log10.(filter(g -> !isnan(g) && g > 0, gaps))
     thr = num(first(isi_recs).bout_threshold_s)
     if length(lg) >= 2 && !isnan(thr)
@@ -112,8 +119,8 @@ for rec in recs
     _, freqs = band_bins(fs, sp)
     dur = length(x) / fs
     t0, t1 = max(0.0, o[:t0]), min(dur, o[:t1])
-    B = [b for b in bouts if b.file == rec.file && b.offset > t0 && b.onset < t1]
-    S = [s for s in syls if s.file == rec.file && s.offset_s > t0 && s.onset_s < t1]
+    B = [b for b in bouts if recording_key(b) == recording_key(rec) && b.offset > t0 && b.onset < t1]
+    S = [s for s in syls if recording_key(s) == recording_key(rec) && s.offset_s > t0 && s.onset_s < t1]
     bcol = rec.bout_source == "annotated" ? :purple : :darkorange
     rows = collect(t0:o[:row_s]:t1-1e-9)
     pages = collect(Iterators.partition(rows, o[:rows]))
@@ -157,7 +164,8 @@ for rec in recs
             end
         end
         Colorbar(fig[1:length(page), 2], hm; label="dB above noise floor")
-        out = joinpath(outdir, @sprintf("%s_p%02d.png", rec.file, pi))
+        stem = name_counts[rec.file] > 1 ? "$(rec.file)_file$(rec.file_index)" : rec.file
+        out = joinpath(outdir, @sprintf("%s_p%02d.png", stem, pi))
         save(out, fig)
         @info "wrote $out"
     end

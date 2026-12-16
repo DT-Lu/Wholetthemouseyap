@@ -148,12 +148,12 @@ frequencies fluctuate around the recording median (`f_rec_median_khz`, `f_dev_ma
 """
 function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN)
     rows = NamedTuple[]
-    for r in results
+    for (fi, r) in enumerate(results)
         m = r.meta
-        nb = count(b -> b.file == m.file, bts)
-        nout = count(s -> s.file == m.file && s.bout == 0, syl)
+        nb = count(b -> b.file_index == fi, bts)
+        nout = count(s -> s.file_index == fi && s.bout == 0, syl)
         fr = freq_deviation([f.f_mean_khz for f in r.features], zeros(Int, length(r.features))).rec
-        push!(rows, merge((file=m.file, syllable_source=m.syllable_source, bout_source=m.bout_source,
+        push!(rows, merge((file=m.file, file_index=fi, syllable_source=m.syllable_source, bout_source=m.bout_source,
                      audio=m.audio, jld=m.jld, bouts_jld=m.bouts_jld,
                      channel=m.audio == "" ? 0 : m.channel, recording_s=m.recording_s,
                      n_syllables=length(r.events), n_bouts=nb, n_outside_bouts=nout,
