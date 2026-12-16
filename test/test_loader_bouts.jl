@@ -147,3 +147,18 @@ end
     @test row("n_syllables").median_a == 3 && row("n_syllables").median_b == 5
     @test any(r -> r.feature == "slope_khz_per_s", table) && any(r -> r.feature == "ibi_before_s", table)
 end
+
+@testset "syllable frequency vs bout median" begin
+    f = [60.0, 62.0, 70.0, NaN, 80.0, 90.0, 55.0]
+    ids = [1, 1, 1, 1, 2, 2, 0]
+    st = bout_freq_stats(f, ids)
+    @test st.dev[1:3] ≈ [-2.0, 0.0, 8.0]           # bout 1 median = 62
+    @test isnan(st.dev[4]) && isnan(st.dev[7])      # NaN frequency, outside every bout
+    @test st.bout[1].f_bout_median_khz == 62.0 && st.bout[1].n_f_valid == 3
+    @test st.bout[1].f_dev_mad_khz ≈ 10 / 3
+    @test st.bout[1].f_dev_pct ≈ 100 * (10 / 3) / 62
+    @test st.bout[2].f_dev_mad_khz ≈ 5.0
+    @test !haskey(st.bout, 0)
+    single = bout_freq_stats([70.0], [1])
+    @test isnan(single.dev[1]) && isnan(single.bout[1].f_dev_mad_khz)
+end

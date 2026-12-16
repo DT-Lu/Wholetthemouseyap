@@ -165,7 +165,7 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
-    :cv_isi, :duty_cycle, :ibi_before_s)
+    :cv_isi, :duty_cycle, :ibi_before_s, :f_dev_mad_khz, :f_dev_pct)
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
@@ -241,6 +241,39 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     return table, results, syl, bts, info
 end
 
+const _NAN_BOUT_FREQ = (f_bout_median_khz=NaN, f_dev_mad_khz=NaN, f_dev_pct=NaN, n_f_valid=0)
+
+"""
+    bout_freq_stats(f_mean, ids) -> (dev, bout)
+
+How much each syllable's mean frequency departs from the middle of its bout.
+  dev[i]                     f_mean[i] − median of the syllable means in its bout (kHz, signed;
+                             NaN outside a bout, for a NaN frequency, or with < 2 valid syllables)
+  bout[b].f_bout_median_khz  median of the syllable mean frequencies in bout b
+  bout[b].f_dev_mad_khz      mean |dev| over the bout (kHz)
+  bout[b].f_dev_pct          the same relative to the bout median (%), comparable across bouts
+                             at different frequencies
+  bout[b].n_f_valid          syllables with a valid mean frequency
+"""
+function bout_freq_stats(f::AbstractVector{<:Real}, ids::AbstractVector{Int})
+    dev = fill(NaN, length(f))
+    bout = Dict{Int,typeof(_NAN_BOUT_FREQ)}()
+    for b in unique(ids)
+        b == 0 && continue
+        idx = [i for i in eachindex(ids) if ids[i] == b && !isnan(f[i])]
+        if length(idx) < 2
+            bout[b] = merge(_NAN_BOUT_FREQ, (f_bout_median_khz=isempty(idx) ? NaN : f[only(idx)],
+                                            n_f_valid=length(idx)))
+            continue
+        end
+        m = median(f[idx])
+        dev[idx] .= f[idx] .- m
+        mad = mean(abs, dev[idx])
+        bout[b] = (f_bout_median_khz=m, f_dev_mad_khz=mad, f_dev_pct=100mad / m, n_f_valid=length(idx))
+    end
+    return (dev=dev, bout=bout)
+end
+
 """
 Pool ISIs over the recordings whose bouts are not annotated, choose the bout threshold
 (unless `threshold` is given), and build the syllable / bout tables.
@@ -261,17 +294,19 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
         ids = bout_ids(r, thr)
         meta = merge(r.meta, (file_index=fi,))
         g = isis(r.events)
+        fstat = bout_freq_stats([f.f_mean_khz for f in r.features], ids)
         for (i, (e, f)) in enumerate(zip(r.events, r.features))
             push!(syl, merge(meta, (syllable=i, bout=ids[i], onset_s=e.onset, offset_s=e.offset,
                                     duration_ms=1000 * (e.offset - e.onset),
-                                    isi_before_ms=i == 1 ? NaN : 1000g[i-1]), f))
+                                    isi_before_ms=i == 1 ? NaN : 1000g[i-1]), f,
+                             (f_dev_from_bout_khz=fstat.dev[i],)))
         end
         nout = count(==(0), ids)
         nout > 0 && @warn "$(r.meta.file): $nout syllable(s) outside every annotated bout (bout = 0, left out of bout statistics)"
-        if r.bouts !== nothing
-            foreach(b -> push!(bts, merge(meta, b)), bout_table(r.events, ids; bounds=r.bouts))
-        elseif !isempty(r.events)
-            foreach(b -> push!(bts, merge(meta, b)), bout_table(r.events, ids))
+        rows = r.bouts !== nothing ? bout_table(r.events, ids; bounds=r.bouts) :
+               isempty(r.events) ? NamedTuple[] : bout_table(r.events, ids)
+        for b in rows
+            push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ)))
         end
     end
     return syl, bts, merge(info, (threshold_s=thr, n_isi=length(all_isi)))

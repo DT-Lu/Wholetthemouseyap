@@ -69,7 +69,8 @@ The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `f
 
 Output in `bouts_out` next to the first file: `syllables.csv` (bout of each syllable,
 ISI before it, acoustic features), `bouts.csv` (one row per bout: syllables, duration,
-rate, ISI, duty cycle, silence before / after the bout `ibi_before_s` / `ibi_after_s`) and
+rate, ISI, duty cycle, silence before / after the bout `ibi_before_s` / `ibi_after_s`,
+syllable-frequency fluctuation around the bout middle, see below) and
 `files.csv` (one row per recording: sources, length, counts, rates).
 
 Overlapping syllable boxes (a short box drawn inside a long one) are allowed: each gap is
@@ -137,6 +138,12 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
 - **Contour coefficients** follow the generator's convention exactly:
   `center = c0`, `sweep = 2·c1`, `arch = −1.5·c2`. `slope_khz_per_s` = sweep / contour
   length: the sweep *rate*, so a short and a long call with the same kHz change differ.
+- **Syllable frequency vs bout middle.** Each syllable's mean frequency (`f_mean_khz`) is
+  compared with the median over its bout: `f_dev_from_bout_khz` per syllable (signed), and per
+  bout `f_bout_median_khz`, `f_dev_mad_khz` (mean |deviation|) and `f_dev_pct` (the same as % of
+  the bout median). NaN for bouts with fewer than 2 syllables with a valid frequency and for
+  syllables outside annotated bouts. This is between-syllable variability; `jitter_rap_pct` is
+  within-syllable (frame to frame).
 - **Jitter / shimmer / HNR are entangled with FM.** Fast frequency modulation lowers HNR
   (≈ 14 dB in the synthetic sweeps) and raises jitter. Read them together with the contour
   features, not as independent "voice quality" axes.
