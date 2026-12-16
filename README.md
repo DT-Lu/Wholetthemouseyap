@@ -91,7 +91,12 @@ Plots go to `<folder>/plots`:
   sensible threshold.
 - `<recording>_pNN.png`: spectrogram pages. In the strip above: syllables (blue = in a bout,
   red = outside every annotated bout) and numbered bouts (orange = ISI threshold, purple =
-  annotated). The title says where syllables and bouts came from.
+  annotated). The title shows that page's time range, counts, and annotation sources.
+
+By default, **the entire recording** is plotted, in 20-second pages (5 rows × 4 s).
+The spectrogram displays **0–125 kHz**, or up to Nyquist if the sampling rate is
+below 250 kHz. Use `--t0` / `--t1` to select a time window and `--max-pages=N` to
+limit output; `--max-pages=0` (the default) writes all pages.
 
 Command line: `julia --project=. scripts/plot_bouts.jl bouts_out [plots_dir] --files=m01 --t0=10 --t1=40 --row-s=4 --rows=5 --max-pages=3`
 
