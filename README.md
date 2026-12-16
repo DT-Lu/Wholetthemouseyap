@@ -159,3 +159,22 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
 - **Level- and spectrum-shape features are channel-sensitive** (harmonic ratio especially:
   a microphone tilt of a few dB per 10 kHz moves the 2f/f ratio by tens of dB). Use
   `batch_center` before comparing them, if batches are crossed with groups.
+
+## Tests and numerical conventions
+
+Run `julia --project=. test/runtests.jl` after instantiating the project.
+
+- Automatic bout thresholds require both Otsu separability and a visible valley in
+  a smoothed log-ISI histogram (valley height ≤80% of the smaller peak); otherwise
+  the default is used. This is a conservative heuristic, not a statistical modality test.
+- Bout duty cycle measures the union of syllable intervals clipped to the bout;
+  overlapping annotations do not count twice.
+- CSV tables share a run-local `file_index`, so equal recording names in different
+  directories remain distinct. Plots add this index to duplicate output names.
+- EER groups tied scores and linearly interpolates the ROC crossing.
+- NAP ignores numerically null singular directions. `TrainParams.seed` seeds both
+  model initialization and training sampling; training resets Julia's task-local
+  default RNG. Identical results assume the same dependencies and CPU execution.
+
+Plot titles containing non-Latin characters require a font supported by Makie
+with those glyphs; Unicode file paths do not require such a font.

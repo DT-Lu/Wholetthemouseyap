@@ -92,8 +92,10 @@ function _annotations(dir, name, files)
     syl = String[]; bts = String[]
     for f in filter(_isjld, files)
         st = _stem(f)
-        lowercase(st[1:min(end, length(name))]) == lowercase(name) || continue
-        suf = st[length(name)+1:end]
+        # String indices are UTF-8 byte offsets, not character counts.
+        prefix = first(st, length(name))
+        lowercase(prefix) == lowercase(name) || continue
+        suf = chop(st; head=length(prefix), tail=0)
         occursin(_SYL_SUFFIX, suf) && push!(syl, joinpath(dir, f))
         occursin(_BOUT_SUFFIX, suf) && push!(bts, joinpath(dir, f))
     end

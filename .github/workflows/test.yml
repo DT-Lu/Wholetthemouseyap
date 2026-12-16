@@ -1,0 +1,21 @@
+name: Julia tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - uses: julia-actions/cache@v2
+      - name: Install dependencies
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Run loader and regression tests
+        env:
+          JULIA_NUM_THREADS: '2'
+          OPENBLAS_NUM_THREADS: '1'
+        run: julia --project=. test/runtests.jl

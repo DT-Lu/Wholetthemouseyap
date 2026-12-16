@@ -180,6 +180,9 @@ maps and the loss trace.
 """
 function train_embedder(train::Vector{BoutSample}; tp::TrainParams=TrainParams())
     rng = Xoshiro(tp.seed)
+    # Flux layer constructors use the task-local default RNG. Seed that too;
+    # crop/sampling draws remain isolated in rng above.
+    Random.seed!(tp.seed)
     mice = sort(unique(s.mouse for s in train)); mmap = Dict(m => i for (i, m) in enumerate(mice))
     bats = sort(unique(s.batch for s in train)); bmap = Dict(b => i for (i, b) in enumerate(bats))
     by_mouse = [findall(s -> s.mouse == m, train) for m in mice]
@@ -246,7 +249,11 @@ function nap_fit(E::AbstractMatrix, mouse::AbstractVector, batch::AbstractVector
     end
     isempty(R) && return zeros(size(E, 1), 0)
     F = svd(reduce(hcat, R))
-    return F.U[:, 1:min(k, length(F.S))]
+    # Ignore null singular directions: SVD still returns arbitrary basis vectors
+    # for a zero or rank-deficient residual matrix.
+    tol = max(size(E)...) * eps(float(eltype(E))) * max(norm(E), 1.0)
+    rank = count(>(tol), F.S)
+    return F.U[:, 1:min(k, rank)]
 end
 nap_apply(U, E) = E .- U * (U' * E)
 
@@ -257,15 +264,32 @@ postprocess(E, μ, U) = l2cols(nap_apply(U, E .- μ))
 
 """Equal error rate of `scores` for binary `target` labels."""
 function eer(scores::AbstractVector, target::AbstractVector{Bool})
-    o = sortperm(scores; rev=true)
-    t = target[o]
-    P, N = count(t), count(!, t)
+    length(scores) == length(target) || throw(DimensionMismatch("scores and target lengths differ"))
+    all(isfinite, scores) || throw(ArgumentError("scores must be finite"))
+    P, N = count(target), count(!, target)
     (P == 0 || N == 0) && return NaN
-    tp = cumsum(t); fp = cumsum(.!t)
-    frr = 1 .- tp ./ P
-    far = fp ./ N
-    i = argmin(abs.(frr .- far))
-    return (frr[i] + far[i]) / 2
+    o = sortperm(scores; rev=true)
+    tp = fp = 0
+    prev_far, prev_frr = 0.0, 1.0  # reject-all endpoint
+    i = 1
+    while i <= length(o)
+        j = i
+        # A threshold must accept or reject all trials with the same score.
+        while j <= length(o) && scores[o[j]] == scores[o[i]]
+            tp += target[o[j]]
+            fp += !target[o[j]]
+            j += 1
+        end
+        far, frr = fp / N, 1 - tp / P
+        if far >= frr
+            # Linear interpolation across the ROC segment containing FAR = FRR.
+            weight = (prev_frr - prev_far) / ((far - prev_far) - (frr - prev_frr))
+            return prev_far + weight * (far - prev_far)
+        end
+        prev_far, prev_frr = far, frr
+        i = j
+    end
+    return 1.0
 end
 
 """
