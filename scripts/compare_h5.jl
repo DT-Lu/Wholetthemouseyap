@@ -8,8 +8,9 @@
 # Command line:
 #   julia --project=. scripts/compare_h5.jl A.h5 B.h5 [channel] [outdir]
 #
-# Pick any file of a recording X: X.h5 (WaveSurfer) or X.wav, X.jld, X_bouts.jld; the
-# others next to it are found by name. Per recording:
+# Pick the recordings (X.h5 WaveSurfer, or X.wav). Annotation files next to each one are
+# found by name: X.jld (syllables) and X_bouts.jld (bouts; also X_bout.jld, X-bouts.jld, …).
+# On the command line X.jld may be given instead of the audio. Per recording:
 #   syllables  from X.jld if it exists (no automatic detection), else detected from X.h5
 #   bouts      from X_bouts.jld if it exists, else from the ISI threshold (shared by A and B)
 # `channel` is the analog input that carries the microphone (1-based, as in the GUI).
@@ -34,7 +35,7 @@ end
 
 function pick_recording(prompt, startdir)
     println(prompt, " — choose a file in the window that just opened")
-    p = pick_file(startdir; filterlist="h5,hdf5,wav,jld")
+    p = pick_file(startdir; filterlist="h5,hdf5,wav")
     isempty(p) && (println("Cancelled."); exit(1))
     println("  ", p)
     return p

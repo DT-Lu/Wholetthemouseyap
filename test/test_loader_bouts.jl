@@ -162,3 +162,32 @@ end
     single = bout_freq_stats([70.0], [1])
     @test isnan(single.dev[1]) && isnan(single.bout[1].f_dev_mad_khz)
 end
+
+@testset "annotation lookup from the audio file alone" begin
+    d = mktempdir()
+    touch(f) = write(joinpath(d, f), "")
+    box = [USVBox(0.1, 0, 0.2, 1)]
+    for f in ("m01.h5", "m01_d2.h5", "m02.h5", "m03.WAV", "m04.h5", "m05.h5")
+        touch(f)
+    end
+    for f in ("m01.jld", "m01_bouts.jld",                 # canonical
+              "m01_d2.jld", "m01_d2_Bout.jld",            # prefix of m01 + other spelling
+              "M02.JLD", "m02-bouts.jld",                 # case, dash
+              "m03_syllables.jld", "m03 bouts v2.jld",    # suffixes
+              "m04.jld", "m04_bouts_a.jld", "m04_bouts_b.jld",   # two bout files → error
+              "m05.jld", "m5_bouts.jld")                  # typo → warning, not used
+        JLD.jldopen(io -> write(io, "liness", box), joinpath(d, f), "w")
+    end
+    @test length(read_jld_syllables(joinpath(d, "M02.JLD"))) == 1
+    src(f) = only(recording_sources([joinpath(d, f)]))
+    s = src("m01.h5");    @test basename(s.jld) == "m01.jld" && basename(s.bouts) == "m01_bouts.jld"
+    s = src("m01_d2.h5"); @test basename(s.jld) == "m01_d2.jld" && basename(s.bouts) == "m01_d2_Bout.jld"
+    s = src("m02.h5");    @test basename(s.jld) == "M02.JLD" && basename(s.bouts) == "m02-bouts.jld"
+    s = src("m03.WAV");   @test basename(s.jld) == "m03_syllables.jld" && basename(s.bouts) == "m03 bouts v2.jld"
+    @test_throws ErrorException src("m04.h5")
+    s = @test_logs (:warn, r"m5_bouts.jld") src("m05.h5")
+    @test basename(s.jld) == "m05.jld" && s.bouts === nothing
+    # selecting the annotation file still finds the audio, and both selections give one recording
+    s = src("m01_d2_Bout.jld"); @test basename(s.audio) == "m01_d2.h5"
+    @test length(recording_sources(joinpath.(d, ["m01.h5", "m01.jld", "m01_bouts.jld"]))) == 1
+end

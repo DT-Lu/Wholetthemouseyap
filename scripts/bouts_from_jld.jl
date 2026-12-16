@@ -1,14 +1,15 @@
 # Bouts (and features) for a set of recordings, from annotations where they exist.
 #
-# Select any files of the recordings: X.h5 (WaveSurfer) or X.wav, X.jld, X_bouts.jld are
-# grouped by name, so selecting one finds the others next to it. Per recording:
+# Select the recordings (X.h5 WaveSurfer, or X.wav). Annotation files next to each one are
+# found by name: X.jld (syllables) and X_bouts.jld (bouts; also X_bout.jld, X-bouts.jld, …).
+# On the command line X.jld / X_bouts.jld may be given instead of the audio. Per recording:
 #   syllables  from X.jld (GUI syllable boxes) if it exists, else detected from the audio
 #   bouts      from X_bouts.jld (bout boxes) if it exists, else from the ISI threshold
 #   features   for every syllable when the audio is there (else timestamps only)
 #
 # Interactive (file selector window):
 #   julia --project=. scripts/bouts_from_jld.jl          (or double-click run_bouts.bat)
-#   1. select files (Ctrl/Shift-click for several)
+#   1. select the .h5 / .wav files (Ctrl/Shift-click for several)
 #   2. type the mic channel (asked only if audio was found; Enter = 1)
 #   3. type a bout threshold in ms, or press Enter to choose it automatically
 #      (asked only if some recording has no X_bouts.jld)
@@ -49,8 +50,8 @@ optval(k) = (i = findfirst(a -> startswith(a, "--$k="), opts); i === nothing ? n
 interactive = isempty(paths)
 
 if interactive
-    println("Select .h5 / .wav / .jld file(s) in the window that just opened (Ctrl/Shift-click for several)")
-    paths = pick_multi_file(; filterlist="jld,h5,hdf5,wav")
+    println("Select the recordings (.h5 / .wav) in the window that just opened (Ctrl/Shift-click for several)")
+    paths = pick_multi_file(; filterlist="h5,hdf5,wav")
     isempty(paths) && (println("Cancelled."); exit(1))
 end
 
