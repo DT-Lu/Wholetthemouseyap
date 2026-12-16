@@ -28,7 +28,7 @@ export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, Spe
        TrainParams, train_embedder, embed, nap_fit, nap_apply, postprocess,
        eer, verification_eval, batch_leak, closed_set_accuracy,
        PipelineParams, FileResult, process_signal, process_recording, bout_ids, run_files, compare_files,
-       file_table,
+       file_table, bout_freq_stats,
        assemble_tables, batch_center, compare_groups, bout_samples,
        read_jld_syllables, read_jld_bouts, recording_sources, pair_annotation_files, bouts_from_jld
 
