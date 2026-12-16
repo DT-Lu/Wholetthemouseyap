@@ -24,8 +24,11 @@ discrimination for mouse USVs, in Julia.
 
 ## Which syllables and bouts are used
 
-Every recording `X` is found by name in one folder. You can select any one of its files
-(`X.h5` or `X.wav`, `X.jld`, `X_bouts.jld`) and the others are picked up:
+Select just the recording (`X.h5` or `X.wav`). Annotation files in the same folder are
+found by name (upper/lower case ignored): syllables in `X.jld` (or `X_syllables.jld`), bouts in
+`X_bouts.jld` (also `X_bout.jld`, `X-bouts.jld`, `X bouts.jld`, `X_bouts_v2.jld`). A `.jld`
+that mentions bouts but doesn't fit the recording's name is reported in a warning. The
+`Recordings:` / `Sources:` list printed at the start shows which files were found.
 
 | files present | syllables | bouts |
 |---|---|---|
@@ -50,8 +53,7 @@ The same rules apply to the comparison and to the bout script below; both write
 
 1. First time only, in a terminal in this folder: `julia --project=. -e "using Pkg; Pkg.instantiate()"`
 2. Double-click `run_compare.bat` (Windows), or run `julia --project=. scripts/compare_h5.jl`
-3. Pick recording **A** (reference), then recording **B** in the windows that open (any of
-   `X.h5`, `X.wav`, `X.jld`, `X_bouts.jld`)
+3. Pick recording **A** (reference), then recording **B** (`.h5` / `.wav`) in the windows that open
 4. Type the microphone channel (Enter = 1)
 
 The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `files.csv`,
@@ -60,7 +62,7 @@ The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `f
 ## Bouts for a set of recordings
 
 1. Double-click `run_bouts.bat` (or `julia --project=. scripts/bouts_from_jld.jl`)
-2. Select the files (Ctrl/Shift-click). Select all recordings of a dataset together: their
+2. Select the recordings (`.h5` / `.wav`, Ctrl/Shift-click). Select all recordings of a dataset together: their
    ISIs are pooled to choose one threshold.
 3. Type the mic channel (asked only if audio was found; Enter = 1)
 4. Type a bout threshold in ms, or press Enter to choose it automatically (valley of the

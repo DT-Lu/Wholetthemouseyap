@@ -4,6 +4,8 @@
 #   X.h5 / X.hdf5 / X.wav   audio (WaveSurfer .h5 or WAV)
 #   X.jld                   syllable boxes from USV_registration_GUI ("liness" => Vector{USVBox})
 #   X_bouts.jld             bout boxes, same box type (x1, x2 = bout onset / offset in s)
+#                           (also X_bout.jld, X-bouts.jld, …; names are matched case-insensitively)
+# Selecting X.h5 alone is enough: the annotation files next to it are picked up.
 #
 # What each recording gets (`syllable_source` / `bout_source` columns):
 #   syllables  :annotated  from X.jld (no detection is run)
@@ -36,8 +38,11 @@ Box onsets/offsets (s) from a USV_registration_GUI `.jld` file, sorted by onset.
 `peak_db` and `coverage` are NaN (no audio is read).
 """
 function read_jld_syllables(path::AbstractString)
-    d = JLD.load(path)
-    raw = haskey(d, "liness") ? d["liness"] : (isempty(d) ? Any[] : first(values(d)))
+    # jldopen, not JLD.load: FileIO picks the format by extension and rejects ".JLD"
+    raw = JLD.jldopen(path, "r") do f
+        ks = names(f)
+        "liness" in ks ? read(f, "liness") : isempty(ks) ? Any[] : read(f, first(ks))
+    end
     ev = USVEvent[]
     for b in raw
         t1, t2 = _box_times(b)
@@ -71,30 +76,71 @@ const AUDIO_EXTS = (".h5", ".hdf5", ".wav")
 const RecordingSource = NamedTuple{(:name, :audio, :jld, :bouts),
                                    Tuple{String,Union{String,Nothing},Union{String,Nothing},Union{String,Nothing}}}
 
+# Names after the recording's own name X that mark annotation files (case-insensitive):
+#   syllables  X.jld, X_syllables.jld, X_syl.jld
+#   bouts      X_bouts.jld, X_bout.jld, X-bouts.jld, X bouts.jld, X_Bouts_v2.jld, …
+const _SYL_SUFFIX = r"^([ _.-]*(syl|syllables?))?$"i
+const _BOUT_SUFFIX = r"^[ _.-]*bouts?([ _.-].*)?$"i
+const _BOUT_TAIL = r"[ _.-]*bouts?([ _.-].*)?$"i
+
+_stem(f) = splitext(f)[1]
+_isjld(f) = lowercase(splitext(f)[2]) == ".jld"
+_isaudio(f) = lowercase(splitext(f)[2]) in AUDIO_EXTS
+
+"""Annotation files of recording `name` among the file names `files` of its folder."""
+function _annotations(dir, name, files)
+    syl = String[]; bts = String[]
+    for f in filter(_isjld, files)
+        st = _stem(f)
+        lowercase(st[1:min(end, length(name))]) == lowercase(name) || continue
+        suf = st[length(name)+1:end]
+        occursin(_SYL_SUFFIX, suf) && push!(syl, joinpath(dir, f))
+        occursin(_BOUT_SUFFIX, suf) && push!(bts, joinpath(dir, f))
+    end
+    pick(v, what) = isempty(v) ? nothing : length(v) == 1 ? only(v) :
+        error("$name: several $what files: $(join(basename.(v), ", ")) — keep one, or rename the others")
+    return pick(sort(syl; by=length), "syllable .jld"), pick(bts, "bout .jld")
+end
+
 """
     recording_sources(paths) -> Vector{RecordingSource}
 
-Group any mix of audio (`.h5`, `.hdf5`, `.wav`), `X.jld` and `X_bouts.jld` paths by
-recording: selecting any one file of a recording finds the others next to it. One entry
-per recording, in the order first seen; missing files are `nothing`.
+Group any mix of audio (`.h5`, `.hdf5`, `.wav`) and annotation `.jld` paths by recording.
+Selecting only the audio is enough: annotation files of a recording X in the same folder
+are found by name (case-insensitive): syllables `X.jld` (or `X_syllables.jld`), bouts
+`X_bouts.jld` (or `X_bout.jld`, `X-bouts.jld`, …). One entry per recording, in the order
+first seen; missing files are `nothing`. A `.jld` whose name mentions bouts but matches no
+recording in the folder is reported with a warning.
 """
 function recording_sources(paths)
     out = RecordingSource[]
     seen = Set{String}()
+    listing = Dict{String,Vector{String}}()
+    warned = Set{String}()
     for p in paths
-        base, ext = splitext(String(p))
-        ext = lowercase(ext)
-        ext == ".jld" || ext in AUDIO_EXTS || error("$p: select .h5, .wav or .jld files")
-        ext == ".jld" && endswith(base, "_bouts") && (base = base[1:end-6])
-        base in seen && continue
-        push!(seen, base)
-        cands = [base * e for e in (AUDIO_EXTS..., uppercase.(AUDIO_EXTS)...)]
-        i = findfirst(isfile, cands)
-        audio = ext in AUDIO_EXTS ? String(p) : i === nothing ? nothing : cands[i]
-        j, bj = base * ".jld", base * "_bouts.jld"
-        src = (name=basename(base), audio=audio, jld=isfile(j) ? j : nothing, bouts=isfile(bj) ? bj : nothing)
+        p = String(p)
+        dir, f = dirname(p), basename(p)
+        _isjld(f) || _isaudio(f) || error("$p: select .h5, .wav or .jld files")
+        files = get!(() -> readdir(isempty(dir) ? "." : dir), listing, dir)
+        name = _isaudio(f) ? _stem(f) : replace(replace(_stem(f), _BOUT_TAIL => ""), r"[ _.-]*(syl|syllables?)$"i => "")
+        key = lowercase(joinpath(dir, name))
+        key in seen && continue
+        push!(seen, key)
+        audio = _isaudio(f) ? p : begin
+            i = findfirst(g -> _isaudio(g) && lowercase(_stem(g)) == lowercase(name), files)
+            i === nothing ? nothing : joinpath(dir, files[i])
+        end
+        jld, bj = _annotations(dir, name, files)
+        if !(dir in warned)                 # once per folder: bout files that fit no recording
+            push!(warned, dir)
+            stems = Set(lowercase(_stem(h)) for h in files if _isaudio(h) || (_isjld(h) && !occursin(r"bout"i, h)))
+            orphans = [g for g in files if _isjld(g) && occursin(r"bout"i, g) &&
+                       !(lowercase(replace(_stem(g), _BOUT_TAIL => "")) in stems)]
+            isempty(orphans) || @warn "$(isempty(dir) ? "." : dir): $(join(orphans, ", ")) look like bout file(s) but match no recording (expected <recording>_bouts.jld); not used"
+        end
+        src = (name=name, audio=audio, jld=jld, bouts=bj)
         src.audio === nothing && src.jld === nothing &&
-            error("$(src.name): no audio and no syllable .jld" * (src.bouts === nothing ? "" : " (X_bouts.jld alone has no syllables)"))
+            error("$name: no audio and no syllable .jld" * (bj === nothing ? "" : " (a bout file alone has no syllables)"))
         push!(out, src)
     end
     return out
