@@ -1,10 +1,19 @@
-# Bouts from manual annotations (.jld saved by USV_registration_GUI).
+# Recording sources: audio, syllable annotations and bout annotations, paired by name.
 #
-# The GUI saves `"liness" => Vector{USVBox}` with USVBox(x1, y1, x2, y2):
-#   x1, x2 = onset / offset in seconds, y = screen units (not used here).
-# Older files may hold [[XY(x1,y1), XY(x2,y2)], ...] instead; both are read.
-# Bouts come from the gaps between annotated syllables (timestamps only). If the matching
-# .h5 is found, acoustic features are added for each annotated syllable.
+# For a recording X (same folder):
+#   X.h5 / X.hdf5 / X.wav   audio (WaveSurfer .h5 or WAV)
+#   X.jld                   syllable boxes from USV_registration_GUI ("liness" => Vector{USVBox})
+#   X_bouts.jld             bout boxes, same box type (x1, x2 = bout onset / offset in s)
+#
+# What each recording gets (`syllable_source` / `bout_source` columns):
+#   syllables  :annotated  from X.jld (no detection is run)
+#              :detected   from the audio (detect_usv), when there is no X.jld
+#   bouts      :annotated  from X_bouts.jld; each syllable goes to the bout that contains its
+#                          midpoint, syllables outside every bout get bout = 0 (kept in the
+#                          syllable table, left out of bout statistics, counted in files.csv)
+#              :isi        from gaps between syllables > the ISI threshold, chosen once for
+#                          all :isi recordings of the run (Otsu on pooled log-ISI)
+# Acoustic features need the audio; without it they are NaN (timestamps only).
 
 _num(v) = v isa Real ? Float64(v) : _num(getfield(v, 1))   # UserUnit(val) / XY wrappers → Float64
 
@@ -23,7 +32,7 @@ end
 """
     read_jld_syllables(path) -> Vector{USVEvent}
 
-Syllable onsets/offsets (s) from a USV_registration_GUI `.jld` file, sorted by onset.
+Box onsets/offsets (s) from a USV_registration_GUI `.jld` file, sorted by onset.
 `peak_db` and `coverage` are NaN (no audio is read).
 """
 function read_jld_syllables(path::AbstractString)
@@ -39,94 +48,72 @@ function read_jld_syllables(path::AbstractString)
 end
 
 """
-    pair_annotation_files(paths) -> Vector{(name, jld, h5)}
+    read_jld_bouts(path) -> Vector{NTuple{2,Float64}}
 
-Pair annotations with recordings the way USV_registration_GUI does: `X.jld` belongs to
-`X.h5` in the same folder. Any mix of `.jld` and `.h5` paths can be given; selecting
-either file of a pair (or both) gives one entry. `jld` / `h5` is `nothing` when that
-file does not exist.
+Bout (onset, offset) in s from an `X_bouts.jld` file (same box format as syllables),
+sorted by onset. Overlapping bout boxes are merged (with a warning).
 """
-function pair_annotation_files(paths)
-    out = NamedTuple{(:name, :jld, :h5),Tuple{String,Union{String,Nothing},Union{String,Nothing}}}[]
+function read_jld_bouts(path::AbstractString)
+    b = NTuple{2,Float64}[(e.onset, e.offset) for e in read_jld_syllables(path)]
+    out = NTuple{2,Float64}[]
+    for x in b
+        if !isempty(out) && x[1] <= out[end][2]
+            out[end] = (out[end][1], max(out[end][2], x[2]))
+        else
+            push!(out, x)
+        end
+    end
+    length(out) < length(b) && @warn "$(basename(path)): $(length(b) - length(out)) overlapping bout box(es) merged"
+    return out
+end
+
+const AUDIO_EXTS = (".h5", ".hdf5", ".wav")
+const RecordingSource = NamedTuple{(:name, :audio, :jld, :bouts),
+                                   Tuple{String,Union{String,Nothing},Union{String,Nothing},Union{String,Nothing}}}
+
+"""
+    recording_sources(paths) -> Vector{RecordingSource}
+
+Group any mix of audio (`.h5`, `.hdf5`, `.wav`), `X.jld` and `X_bouts.jld` paths by
+recording: selecting any one file of a recording finds the others next to it. One entry
+per recording, in the order first seen; missing files are `nothing`.
+"""
+function recording_sources(paths)
+    out = RecordingSource[]
     seen = Set{String}()
     for p in paths
         base, ext = splitext(String(p))
-        lowercase(ext) in (".jld", ".h5") || error("$p: select .jld or .h5 files")
+        ext = lowercase(ext)
+        ext == ".jld" || ext in AUDIO_EXTS || error("$p: select .h5, .wav or .jld files")
+        ext == ".jld" && endswith(base, "_bouts") && (base = base[1:end-6])
         base in seen && continue
         push!(seen, base)
-        j, h = base * ".jld", base * ".h5"
-        push!(out, (name=basename(base), jld=isfile(j) ? j : nothing, h5=isfile(h) ? h : nothing))
+        cands = [base * e for e in (AUDIO_EXTS..., uppercase.(AUDIO_EXTS)...)]
+        i = findfirst(isfile, cands)
+        audio = ext in AUDIO_EXTS ? String(p) : i === nothing ? nothing : cands[i]
+        j, bj = base * ".jld", base * "_bouts.jld"
+        src = (name=basename(base), audio=audio, jld=isfile(j) ? j : nothing, bouts=isfile(bj) ? bj : nothing)
+        src.audio === nothing && src.jld === nothing &&
+            error("$(src.name): no audio and no syllable .jld" * (src.bouts === nothing ? "" : " (X_bouts.jld alone has no syllables)"))
+        push!(out, src)
     end
     return out
 end
+
+"""Backward-compatible pairing: `(name, jld, h5)` per recording (`h5` = audio file)."""
+pair_annotation_files(paths) = [(name=s.name, jld=s.jld, h5=s.audio) for s in recording_sources(paths)]
 
 """
     bouts_from_jld(paths; channel=1, threshold=nothing, default=0.25, outdir=nothing,
                    fp=FeatureParams()) -> (syllables, bouts, files, info)
 
-Bout segmentation of manually annotated syllables (GUI `.jld`). `paths` may be `.jld`
-and/or `.h5` files; they are paired by name (`pair_annotation_files`). A recording
-without a `.jld` is skipped (nothing annotated).
-
-ISIs are pooled over all files and the threshold is chosen by Otsu on log-ISI
-(`isi_threshold`), unless `threshold` (s) is given.
-
-When the `.h5` is found, analog input `channel` is loaded and every annotated syllable
-also gets acoustic features (`syllable_features`, measured between its onset and
-offset), and the file row gets the recording length and per-minute rates. Without the
-`.h5`, those columns are NaN.
-
-Writes to `outdir`: `syllable_bouts.csv` (one row per syllable), `bouts.csv` (one row
-per bout), `files.csv` (one row per recording).
+Bouts and features for a set of recordings: `run_files` with the sources described at the
+top of this file (annotated syllables / bouts where present, detection otherwise). Kept for
+the `bouts_from_jld.jl` script; writes `syllables.csv`, `bouts.csv`, `files.csv`.
 """
 function bouts_from_jld(paths::AbstractVector{<:AbstractString}; channel::Int=1, threshold=nothing,
                         default::Real=0.25, outdir=nothing, fp::FeatureParams=FeatureParams())
-    pairs = pair_annotation_files(paths)
-    for p in pairs
-        p.jld === nothing && @warn "$(p.name): no .jld annotation next to $(p.h5); skipped"
-    end
-    pairs = filter(p -> p.jld !== nothing, pairs)
-    isempty(pairs) && error("no .jld annotations among the selected files")
-    evs = [read_jld_syllables(p.jld) for p in pairs]
-    all_isi = reduce(vcat, (isis(e) for e in evs); init=Float64[])
-    if threshold === nothing
-        thr, info = isi_threshold(all_isi; default)
-    else
-        thr, info = Float64(threshold), (method=:fixed, reason="", eta=NaN)
-    end
-    info = merge(info, (threshold_s=thr, n_isi=length(all_isi)))
-    syl, bts, files = NamedTuple[], NamedTuple[], NamedTuple[]
-    for (p, ev) in zip(pairs, evs)
-        overlaps = count(<(0), isis(ev))
-        overlaps > 0 && @warn "$(p.name): $overlaps overlapping box pair(s) (negative ISI); kept in the same bout"
-        ids = isempty(ev) ? Int[] : segment_bouts(ev, thr)
-        nb = isempty(ids) ? 0 : maximum(ids)
-        feats = fill(_NAN_FEATURES, length(ev))
-        rec_s = NaN
-        if p.h5 !== nothing
-            x, fs = load_audio(p.h5; channel)
-            rec_s = length(x) / fs
-            late = count(e -> e.offset > rec_s, ev)
-            late > 0 && @warn "$(p.name): $late box(es) end after the recording ($(round(rec_s; digits=2)) s): wrong channel/sampling rate, or wrong .h5?"
-            floor_ = noise_floor(x, fs, fp.spec)
-            feats = [e.offset <= rec_s ? syllable_features(x, fs, e; fp, floor=floor_) : _NAN_FEATURES for e in ev]
-        end
-        for (i, e) in enumerate(ev)
-            push!(syl, merge((file=p.name, syllable=i, bout=ids[i], onset_s=e.onset, offset_s=e.offset,
-                              duration_ms=1000 * (e.offset - e.onset),
-                              isi_before_ms=i == 1 ? NaN : 1000 * (e.onset - ev[i-1].offset)), feats[i]))
-        end
-        isempty(ev) || foreach(b -> push!(bts, merge((file=p.name,), b)), bout_table(ev, ids))
-        push!(files, (file=p.name, jld=p.jld, h5=something(p.h5, ""), channel=p.h5 === nothing ? 0 : channel,
-                      recording_s=rec_s, n_syllables=length(ev), n_bouts=nb,
-                      syllables_per_min=60length(ev) / rec_s, bouts_per_min=60nb / rec_s))
-        @info "$(p.name): $(length(ev)) syllables → $nb bouts" * (p.h5 === nothing ? " (no .h5: timestamps only)" : " (+ audio features, ch $channel)")
-    end
-    if outdir !== nothing
-        mkpath(outdir)
-        CSV.write(joinpath(outdir, "syllable_bouts.csv"), syl)
-        CSV.write(joinpath(outdir, "bouts.csv"), bts)
-        CSV.write(joinpath(outdir, "files.csv"), files)
-    end
-    return syl, bts, files, info
+    pp = PipelineParams(feature=fp, isi_default=Float64(default))
+    results, syl, bts, info = run_files(paths; channel, threshold, outdir, pp)
+    return syl, bts, file_table(results, syl, bts; threshold_s=info.threshold_s), info
 end

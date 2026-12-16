@@ -5,6 +5,7 @@
 #     f(t) ≈ c0·P0 + c1·P1(t) + c2·P2(t),   P1 = t,  P2 = (3t² − 1)/2
 # In the pseudodata generator's convention (f = center + sweep(u−½) + arch(q − q̄)):
 #     center = c0,  sweep = 2·c1,  arch = −1.5·c2       (exact for that generator)
+#     slope_khz_per_s = sweep / contour length (s)   — sweep rate, comparable across durations
 #
 # Voice-quality analogues. Praat's jitter/shimmer are cycle-to-cycle measures; a 70 kHz
 # call sampled at 300 kHz has ~4 samples per cycle, so cycles cannot be measured.
@@ -35,7 +36,7 @@ end
 
 const _NAN_FEATURES = (n_valid_frames=0, snr_db=NaN, f_mean_khz=NaN, f_min_khz=NaN,
     f_max_khz=NaN, bandwidth_khz=NaN, c0_khz=NaN, c1_khz=NaN, c2_khz=NaN,
-    center_khz=NaN, sweep_khz=NaN, arch_khz=NaN, fit_rmse_khz=NaN, n_jumps=0,
+    center_khz=NaN, sweep_khz=NaN, arch_khz=NaN, slope_khz_per_s=NaN, fit_rmse_khz=NaN, n_jumps=0,
     jitter_rap_pct=NaN, shimmer_apq3_pct=NaN, shimmer_local_db=NaN, hnr_db=NaN,
     harmonic_ratio_db=NaN, ridge_spread_khz=NaN, flatness=NaN)
 
@@ -105,6 +106,9 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
     X = hcat(ones(length(t)), t, (3 .* t .^ 2 .- 1) ./ 2)
     coef = X \ fv
     rmse = sqrt(mean(abs2, fv .- X * coef))
+    # linear trend per unit time: sweep (= 2·c1, change across the contour) / contour length
+    T = (v[end] - v[1]) * p.hop / fs
+    slope = T > 0 ? 2coef[2] / T : NaN
 
     # consecutive valid frames without a jump between them
     ok_pair = [(v[i+1] == v[i] + 1) && abs(fv[i+1] - fv[i]) <= fp.jump_khz for i in 1:length(v)-1]
@@ -125,6 +129,7 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
             bandwidth_khz=maximum(fv) - minimum(fv),
             c0_khz=coef[1], c1_khz=coef[2], c2_khz=coef[3],
             center_khz=coef[1], sweep_khz=2coef[2], arch_khz=-1.5coef[3],
+            slope_khz_per_s=slope,
             fit_rmse_khz=rmse, n_jumps=n_jumps,
             jitter_rap_pct=100 * nanmean(jit) / mean(fv),
             shimmer_apq3_pct=100 * nanmean(shim) / mean(Av),

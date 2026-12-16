@@ -16,45 +16,127 @@ function load_audio(path::AbstractString; channel::Int=1)
     return x, Float64(fs)
 end
 
-"""Number of analog channels in a WaveSurfer `.h5` file."""
-wavesurfer_nchannels(path::AbstractString) =
-    h5open(fid -> length(read(fid["header"]["AIChannelScales"])), path, "r")
+"""Number of *active* analog input channels in a WaveSurfer `.h5` file (what `channel` indexes)."""
+wavesurfer_nchannels(path::AbstractString) = h5open(fid -> wavesurfer_header(fid).n_active, path, "r")
+
+_hread(f, p) = haskey(f, p) ? read(f[p]) : nothing
+_first(x) = x isa AbstractArray ? first(x) : x
+
+function _ws_version(f)
+    v = _hread(f, "header/VersionString")
+    v === nothing && return 0.0
+    m = match(r"^(\d+)\.(\d+)", String(_first(v)))   # "0.913", "0.97", "1.0.2" → 0.913, 0.97, 1.0
+    return m === nothing ? 0.0 : parse(Float64, m.captures[1] * "." * m.captures[2])
+end
 
 """
-    load_wavesurfer(path; channel=1, fs_default=250e3) -> (x, fs)
+    wavesurfer_header(fid; fs_default=250e3) -> NamedTuple
 
-Read one analog channel from a WaveSurfer `.h5` recording (same layout and scaling as
-`loadNIDAQdataFromh5` in USV_registration_GUI). The first `sweep_*` group in the file is
-used. `fs` comes from `header/AcquisitionSampleRate` when present, else `fs_default`.
+Header of an open WaveSurfer file, for both header layouts:
+
+    v ≥ 0.9125: header/AcquisitionSampleRate, AIChannelScales, IsAIChannelActive, AIScalingCoefficients
+    v < 0.9125: header/Acquisition/SampleRate, AnalogChannelScales, IsAnalogChannelActive,
+                AnalogScalingCoefficients (may be missing)
+
+Channel scales and scaling coefficients are subset to the *active* channels, because
+`analogScans` only holds those. For files older than 0.9125 the sample rate is replaced by
+the rate the board really used, 100 MHz / floor(100 MHz / fs) (as `ws.loadDataFile`):
+a nominal 300 kHz is really 300 300.3 Hz.
 """
-function load_wavesurfer(path::AbstractString; channel::Int=1, fs_default::Real=250e3)
-    h5open(path, "r") do fid
-        sweeps = sort(filter(k -> startswith(k, "sweep_"), keys(fid)))
-        isempty(sweeps) && error("$path: no sweep_* group (not a WaveSurfer file?)")
-        raw = read(fid[sweeps[1]]["analogScans"])
-        hdr = fid["header"]
-        scales = vec(Float64.(read(hdr["AIChannelScales"])))
-        coefs = Float64.(read(hdr["AIScalingCoefficients"]))
-        nch = length(scales)
-        # orient as (scans × channels) and (coefficients × channels)
-        data = size(raw, 2) == nch ? raw : permutedims(raw)
-        sc = size(coefs, 2) == nch ? coefs : permutedims(coefs)
-        1 <= channel <= nch || error("$path: channel $channel requested, file has $nch")
-        fs = haskey(hdr, "AcquisitionSampleRate") ?
-             Float64(only(vec(read(hdr["AcquisitionSampleRate"])))) : Float64(fs_default)
-        # ADC counts → volts: polynomial in counts (Horner), divided by the channel scale
-        c = @view sc[:, channel]
-        x = Vector{Float64}(undef, size(data, 1))
-        @inbounds for i in eachindex(x)
-            v = Float64(data[i, channel])
-            acc = c[end]
-            for k in length(c)-1:-1:1
-                acc = c[k] + v * acc
-            end
-            x[i] = acc / scales[channel]
-        end
-        return x, fs
+function wavesurfer_header(f; fs_default::Real=250e3)
+    haskey(f, "header") || error("no header group (not a WaveSurfer file?)")
+    ver = _ws_version(f)
+    new = haskey(f, "header/AcquisitionSampleRate")
+    pick(newkey, oldkey) = new ? _hread(f, "header/" * newkey) : _hread(f, "header/Acquisition/" * oldkey)
+    fsr = pick("AcquisitionSampleRate", "SampleRate")
+    fs = fsr === nothing ? Float64(fs_default) : Float64(_first(fsr))
+    if fsr !== nothing && ver < 0.9125
+        ticks = 100e6 / fs
+        ticks != round(ticks) && (fs = 100e6 / floor(ticks))
     end
+    act = pick("IsAIChannelActive", "IsAnalogChannelActive")
+    scales = pick("AIChannelScales", "AnalogChannelScales")
+    scales = scales === nothing ? nothing : Float64.(vec(scales))
+    nall = act !== nothing ? length(act) : scales !== nothing ? length(scales) : 0
+    active = act === nothing ? trues(nall) : vec(act) .!= 0
+    nact = count(active)
+    scales = scales === nothing ? ones(nact) : length(scales) == nall ? scales[active] : scales
+    coef = pick("AIScalingCoefficients", "AnalogScalingCoefficients")
+    if coef !== nothing
+        coef = Float64.(coef)
+        ndims(coef) == 1 && (coef = reshape(coef, :, 1))
+        size(coef, 2) != nall && size(coef, 1) == nall && (coef = permutedims(coef))
+        if size(coef, 2) == nall && nall != nact
+            coef = coef[:, active]
+        elseif size(coef, 2) != nact
+            @warn "scaling coefficients are $(size(coef)), expected (nCoeff × $nact active channels); ignored"
+            coef = nothing
+        end
+    end
+    sweeps = sort(filter(k -> occursin(r"^(sweep|trial)_\d+$", k) && haskey(f[k], "analogScans"), keys(f));
+                  by=k -> parse(Int, split(k, "_")[2]))
+    return (version=ver, fs=fs, n_active=nact, scales=scales, coef=coef, sweeps=sweeps)
+end
+
+"""
+    load_wavesurfer(path; channel=1, fs_default=250e3, sweeps=:all) -> (x, fs)
+
+Read one analog input from a WaveSurfer `.h5` recording, scaled like
+`ws.scaledDoubleAnalogDataFromRaw`: polynomial in ADC counts (Horner) / channel scale.
+
+  * `channel` is 1-based among the *active* channels (inactive ones are not stored).
+  * All sweeps are joined back to back (`sweeps=:all`), or give sweep numbers, e.g. `1:3`.
+    Gaps between sweeps are not represented; times in sweep 1 are unchanged.
+  * Files without scaling coefficients give ADC counts / channel scale (with a warning).
+  * `fs` comes from the header (timebase-corrected for old versions), else `fs_default`.
+"""
+function load_wavesurfer(path::AbstractString; channel::Int=1, fs_default::Real=250e3, sweeps=:all)
+    h5open(path, "r") do fid
+        hd = wavesurfer_header(fid; fs_default)
+        isempty(hd.sweeps) && error("$path: no sweep_* group with analogScans (not a WaveSurfer file?)")
+        1 <= channel <= hd.n_active ||
+            error("$path: channel $channel requested, file has $(hd.n_active) active analog channel(s)")
+        names = sweeps === :all ? hd.sweeps :
+                [k for k in hd.sweeps if parse(Int, split(k, "_")[2]) in sweeps]
+        isempty(names) && error("$path: none of sweeps $sweeps found (have $(hd.sweeps))")
+        hd.coef === nothing && @warn "$path: no scaling coefficients; using ADC counts / channel scale"
+        parts = Vector{Vector{Float64}}()
+        for s in names
+            d = fid[s]["analogScans"]
+            sz = size(d)
+            col = if length(sz) == 1
+                hd.n_active == 1 || error("$path/$s: 1-D analogScans but $(hd.n_active) active channels")
+                read(d)
+            elseif sz[2] == hd.n_active
+                d[:, channel]
+            elseif sz[1] == hd.n_active
+                d[channel, :]
+            else
+                error("$path/$s: analogScans is $sz, but the header lists $(hd.n_active) active channel(s)")
+            end
+            push!(parts, _ws_scale(vec(col), hd.coef === nothing ? nothing : @view(hd.coef[:, channel]),
+                                   hd.scales[channel]))
+        end
+        length(names) > 1 && @info "$(basename(path)): joined $(length(names)) sweeps"
+        return reduce(vcat, parts), hd.fs
+    end
+end
+
+function _ws_scale(raw::AbstractVector, c, scale::Float64)
+    x = Vector{Float64}(undef, length(raw))
+    if c === nothing || eltype(raw) <: AbstractFloat
+        x .= Float64.(raw) ./ (eltype(raw) <: AbstractFloat ? 1.0 : scale)
+        return x
+    end
+    @inbounds for i in eachindex(x)
+        v = Float64(raw[i])
+        acc = c[end]
+        for k in length(c)-1:-1:1
+            acc = c[k] + v * acc
+        end
+        x[i] = acc / scale
+    end
+    return x
 end
 
 """

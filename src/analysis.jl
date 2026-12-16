@@ -1,14 +1,16 @@
 # Part 3b — Dataset-level pipeline and signed comparisons.
 #
-# Input is a list of recordings, no manifest file: either paths (.h5 WaveSurfer or .wav)
-# or NamedTuples with at least `path` (optionally `channel`, `mouse_id`, `batch_id`, `group`).
+# Input is a list of recordings, no manifest file: paths (.h5 WaveSurfer, .wav, X.jld,
+# X_bouts.jld; files of one recording are grouped by name, see annotations.jl) or
+# NamedTuples with at least `path` (optionally `channel`, `mouse_id`, `batch_id`, `group`).
 #
 # run_files:
-#   pass 1  per file: load → noise floors → detect → per-syllable features
-#   pool    ISIs over all files → one bout threshold for the dataset
-#   pass 2  bouts per file (timing only, no audio needed)
+#   pass 1  per recording: syllables from X.jld if present, else detected from the audio;
+#           per-syllable features when the audio is there
+#   pool    ISIs over the recordings without X_bouts.jld → one bout threshold
+#   pass 2  bouts per recording: X_bouts.jld if present, else the ISI threshold
 # compare_files(a, b): run_files on two recordings, then signed B − A per feature.
-# Outputs syllables.csv, bouts.csv (and compare.csv) in `outdir`.
+# Outputs syllables.csv, bouts.csv, files.csv (and compare.csv) in `outdir`.
 
 Base.@kwdef struct PipelineParams
     detect::DetectParams = DetectParams()
@@ -22,7 +24,9 @@ struct FileResult
     events::Vector{USVEvent}
     features::Vector{NamedTuple}
     diag::NamedTuple
+    bouts::Union{Nothing,Vector{NTuple{2,Float64}}}   # annotated bouts, or nothing (ISI rule)
 end
+FileResult(meta, fs, events, features, diag) = FileResult(meta, fs, events, features, diag, nothing)
 
 """Detection + features for one in-memory signal."""
 function process_signal(x::AbstractVector, fs; pp::PipelineParams=PipelineParams(), meta=(;))
@@ -35,39 +39,133 @@ function process_signal(x::AbstractVector, fs; pp::PipelineParams=PipelineParams
 end
 
 """
-    run_files(files; channel=1, outdir=nothing, pp=PipelineParams()) -> (results, syllables, bouts, isi_info)
+    process_recording(src; channel=1, pp=PipelineParams(), meta=(;)) -> FileResult
 
-`files` is a vector of paths, or of NamedTuples with at least `path`. Missing metadata is
-filled in: `file` (basename), `channel` (default `channel`), `mouse_id` (= file index),
-`batch_id` (= 1), `group` (= file name without extension).
+One recording from its sources (`recording_sources`): syllables from `src.jld` if present
+(no detection), else `detect_usv` on the audio; bouts from `src.bouts` if present;
+features for every syllable when the audio is available.
 """
-function run_files(files::AbstractVector; channel::Int=1, outdir=nothing,
-                   pp::PipelineParams=PipelineParams())
-    results = FileResult[]
-    for (i, f) in enumerate(files)
-        r = f isa AbstractString ? (path=String(f),) : f
-        name = basename(r.path)
-        meta = merge((file=name, channel=channel, mouse_id=i, batch_id=1,
-                      group=splitext(name)[1]), r)
-        x, fs = load_audio(meta.path; channel=meta.channel)
-        meta = merge(meta, (recording_s=length(x) / fs,))
-        push!(results, process_signal(x, fs; pp, meta))
-        @info "$name (ch $(meta.channel), $(round(meta.recording_s; digits=1)) s): $(length(results[end].events)) syllables"
+function process_recording(src::RecordingSource; channel::Int=1, pp::PipelineParams=PipelineParams(),
+                           meta=(;))
+    x, fs, rec_s = nothing, NaN, NaN
+    if src.audio !== nothing
+        x, fs = load_audio(src.audio; channel)
+        rec_s = length(x) / fs
     end
-    syl, bts, info = assemble_tables(results; pp)
+    if src.jld !== nothing
+        events = read_jld_syllables(src.jld)
+        diag = (baseline_db=NaN, n_clicks_rejected=0, n_short_rejected=0)
+        overlaps = count(<(0), isis(events))
+        overlaps > 0 && @warn "$(src.name): $overlaps overlapping syllable box pair(s); kept in the same bout"
+        late = count(e -> e.offset > rec_s, events)
+        x !== nothing && late > 0 &&
+            @warn "$(src.name): $late syllable box(es) end after the recording ($(round(rec_s; digits=2)) s): wrong channel/sampling rate, or wrong audio file?"
+    else
+        events, d = detect_usv(x, fs; dp=pp.detect)
+        diag = (baseline_db=d.baseline_db, n_clicks_rejected=d.n_clicks_rejected,
+                n_short_rejected=d.n_short_rejected)
+    end
+    bouts = src.bouts === nothing ? nothing : read_jld_bouts(src.bouts)
+    feats = NamedTuple[_NAN_FEATURES for _ in events]
+    if x !== nothing
+        ffloor = noise_floor(x, fs, pp.feature.spec)
+        for (i, e) in enumerate(events)
+            e.offset <= rec_s && (feats[i] = syllable_features(x, fs, e; fp=pp.feature, floor=ffloor))
+        end
+    end
+    meta = merge(meta, (recording_s=rec_s,
+                        syllable_source=src.jld === nothing ? "detected" : "annotated",
+                        bout_source=src.bouts === nothing ? "isi" : "annotated",
+                        audio=something(src.audio, ""), jld=something(src.jld, ""),
+                        bouts_jld=something(src.bouts, "")))
+    return FileResult(meta, Float64(fs), events, feats, diag, bouts)
+end
+
+"""
+    bout_ids(r::FileResult, threshold_s) -> Vector{Int}
+
+Bout of every syllable: annotated bouts (bout containing the syllable's midpoint; 0 if
+none) or, without bout annotations, `segment_bouts` with the ISI threshold.
+"""
+function bout_ids(r::FileResult, thr)
+    isempty(r.events) && return Int[]
+    r.bouts === nothing && return segment_bouts(r.events, thr)
+    ids = zeros(Int, length(r.events))
+    for (i, e) in enumerate(r.events)
+        m = (e.onset + e.offset) / 2
+        j = findfirst(b -> b[1] <= m <= b[2], r.bouts)
+        j === nothing || (ids[i] = j)
+    end
+    return ids
+end
+
+"""
+    run_files(files; channel=1, threshold=nothing, outdir=nothing, pp=PipelineParams())
+        -> (results, syllables, bouts, isi_info)
+
+`files` is a vector of paths, or of NamedTuples with at least `path`. Paths may be audio
+(.h5/.wav), `X.jld` or `X_bouts.jld`; the files of one recording are grouped by name and
+used as described in annotations.jl (annotated syllables/bouts win over detection).
+Missing metadata is filled in: `file` (recording name), `channel` (default `channel`),
+`mouse_id` (= recording index), `batch_id` (= 1), `group` (= recording name).
+`threshold` (s) fixes the ISI bout threshold instead of choosing it from the data.
+"""
+function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, outdir=nothing,
+                   pp::PipelineParams=PipelineParams())
+    entries = if all(f -> f isa AbstractString, files)
+        [(s, (;)) for s in recording_sources(files)]
+    else
+        [(only(recording_sources([f isa AbstractString ? f : f.path])),
+          f isa AbstractString ? (;) : f) for f in files]
+    end
+    results = FileResult[]
+    for (i, (src, r)) in enumerate(entries)
+        meta = merge((file=src.name, path=something(src.audio, src.jld), channel=channel,
+                      mouse_id=i, batch_id=1, group=src.name), r)
+        res = process_recording(src; channel=meta.channel, pp, meta)
+        push!(results, res)
+        m = res.meta
+        @info "$(src.name): $(length(res.events)) syllables ($(m.syllable_source))" *
+              (res.bouts === nothing ? "" : ", $(length(res.bouts)) annotated bouts") *
+              (src.audio === nothing ? ", no audio: timestamps only" :
+               " — ch $(m.channel), $(round(m.recording_s; digits=1)) s")
+    end
+    syl, bts, info = assemble_tables(results; pp, threshold)
     if outdir !== nothing
         mkpath(outdir)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
         CSV.write(joinpath(outdir, "bouts.csv"), bts)
+        CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts; threshold_s=info.threshold_s))
     end
     return results, syl, bts, info
 end
 
-const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :arch_khz,
+"""
+One row per recording: sources, length, counts, per-minute rates, and the ISI bout
+threshold used (`bout_threshold_s`; NaN where bouts are annotated).
+"""
+function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN)
+    rows = NamedTuple[]
+    for r in results
+        m = r.meta
+        nb = count(b -> b.file == m.file, bts)
+        nout = count(s -> s.file == m.file && s.bout == 0, syl)
+        push!(rows, (file=m.file, syllable_source=m.syllable_source, bout_source=m.bout_source,
+                     audio=m.audio, jld=m.jld, bouts_jld=m.bouts_jld,
+                     channel=m.audio == "" ? 0 : m.channel, recording_s=m.recording_s,
+                     n_syllables=length(r.events), n_bouts=nb, n_outside_bouts=nout,
+                     syllables_per_min=60length(r.events) / m.recording_s,
+                     bouts_per_min=60nb / m.recording_s,
+                     bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN))
+    end
+    return rows
+end
+
+const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope_khz_per_s, :arch_khz,
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
-    :cv_isi, :duty_cycle)
+    :cv_isi, :duty_cycle, :ibi_before_s)
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
@@ -83,8 +181,10 @@ end
                   features, bout_features, outdir=nothing, nboot=5000, seed=1, pp)
         -> (table, results, syllables, bouts, isi_info)
 
-Compare two recordings (.h5 WaveSurfer or .wav) directly. Both files are detected with the
-same settings and share one bout (ISI) threshold. For each feature, the result row holds:
+Compare two recordings directly. Each side may be given by any of its files (X.h5 / X.wav,
+X.jld, X_bouts.jld): syllables come from X.jld when it exists (no detection), else both are
+detected with the same settings; bouts come from X_bouts.jld when it exists, else from one
+ISI threshold shared by the sides without bout annotations. For each feature, the result row holds:
 the medians of A and B, the signed difference `diff = median(B) − median(A)`, a 95%
 bootstrap CI (resampling syllables / bouts within each file), Cliff's delta and the counts.
 Call rate (syllables per minute) and the bout count are added as single-value rows.
@@ -95,8 +195,8 @@ the animals or the conditions. Use several recordings per side with `compare_gro
 """
 function compare_files(file_a::AbstractString, file_b::AbstractString; channel::Int=1,
                        channel_b::Int=channel,
-                       label_a::AbstractString=splitext(basename(file_a))[1],
-                       label_b::AbstractString=splitext(basename(file_b))[1],
+                       label_a::AbstractString=only(recording_sources([file_a])).name,
+                       label_b::AbstractString=only(recording_sources([file_b])).name,
                        features=COMPARE_SYLLABLE_FEATURES, bout_features=COMPARE_BOUT_FEATURES,
                        outdir=nothing, nboot::Int=5000, seed::Int=1,
                        pp::PipelineParams=PipelineParams())
@@ -125,7 +225,7 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                       n_a=length(va), n_b=length(vb)))
     end
     ra, rb = results
-    nb(r) = isempty(r.events) ? 0 : length(unique(segment_bouts(r.events, info.threshold_s)))
+    nb(r) = count(b -> b.mouse_id == r.meta.mouse_id, bts)
     for (name, fa, fb) in (("syllables_per_min", 60length(ra.events) / ra.meta.recording_s,
                                                   60length(rb.events) / rb.meta.recording_s),
                            ("n_syllables", length(ra.events), length(rb.events)),
@@ -141,22 +241,37 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     return table, results, syl, bts, info
 end
 
-"""Pool ISIs, choose the bout threshold, and build syllable / bout tables."""
-function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=PipelineParams())
-    all_isi = reduce(vcat, (isis(r.events) for r in results); init=Float64[])
-    thr, info = isi_threshold(all_isi; default=pp.isi_default)
+"""
+Pool ISIs over the recordings whose bouts are not annotated, choose the bout threshold
+(unless `threshold` is given), and build the syllable / bout tables.
+"""
+function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=PipelineParams(),
+                         threshold=nothing)
+    all_isi = reduce(vcat, (isis(r.events) for r in results if r.bouts === nothing); init=Float64[])
+    if threshold !== nothing
+        thr, info = Float64(threshold), (method=:fixed, reason="", eta=NaN)
+    elseif all(r -> r.bouts !== nothing, results)
+        thr, info = NaN, (method=:annotated, reason="all bouts annotated", eta=NaN)
+    else
+        thr, info = isi_threshold(all_isi; default=pp.isi_default)
+    end
     syl = NamedTuple[]
     bts = NamedTuple[]
     for (fi, r) in enumerate(results)
-        isempty(r.events) && continue
-        ids = segment_bouts(r.events, thr)
+        ids = bout_ids(r, thr)
         meta = merge(r.meta, (file_index=fi,))
+        g = isis(r.events)
         for (i, (e, f)) in enumerate(zip(r.events, r.features))
             push!(syl, merge(meta, (syllable=i, bout=ids[i], onset_s=e.onset, offset_s=e.offset,
-                                    duration_ms=1000 * (e.offset - e.onset)), f))
+                                    duration_ms=1000 * (e.offset - e.onset),
+                                    isi_before_ms=i == 1 ? NaN : 1000g[i-1]), f))
         end
-        for b in bout_table(r.events, ids)
-            push!(bts, merge(meta, b))
+        nout = count(==(0), ids)
+        nout > 0 && @warn "$(r.meta.file): $nout syllable(s) outside every annotated bout (bout = 0, left out of bout statistics)"
+        if r.bouts !== nothing
+            foreach(b -> push!(bts, merge(meta, b)), bout_table(r.events, ids; bounds=r.bouts))
+        elseif !isempty(r.events)
+            foreach(b -> push!(bts, merge(meta, b)), bout_table(r.events, ids))
         end
     end
     return syl, bts, merge(info, (threshold_s=thr, n_isi=length(all_isi)))
@@ -225,10 +340,12 @@ function bout_samples(results::Vector{FileResult}, thr::Real; sp::SpecParams=Spe
     refs = Vector{Float32}[]
     for r in results
         isempty(r.events) && continue
-        x, fs = load_audio(r.meta.path; channel=get(r.meta, :channel, 1))
+        audio = get(r.meta, :audio, r.meta.path)
+        isempty(audio) && continue
+        x, fs = load_audio(audio; channel=get(r.meta, :channel, 1))
         ref = log_floor(x, fs; sp, nbins)
-        ids = segment_bouts(r.events, thr)
-        for b in unique(ids)
+        ids = bout_ids(r, thr)
+        for b in filter(!=(0), unique(ids))
             X = bout_logspec(x, fs, r.events[ids .== b]; sp, nbins)
             size(X, 2) < min_frames && continue
             push!(samples, BoutSample(X, r.meta.mouse_id, r.meta.batch_id))

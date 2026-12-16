@@ -8,18 +8,33 @@
 # Command line:
 #   julia --project=. scripts/compare_h5.jl A.h5 B.h5 [channel] [outdir]
 #
-# A and B are WaveSurfer .h5 files (.wav also works). `channel` is the analog input that
-# carries the microphone (1-based; use the same index as in the GUI).
-# Prints B − A per feature and writes syllables.csv, bouts.csv, compare.csv to `outdir`.
+# Pick any file of a recording X: X.h5 (WaveSurfer) or X.wav, X.jld, X_bouts.jld; the
+# others next to it are found by name. Per recording:
+#   syllables  from X.jld if it exists (no automatic detection), else detected from X.h5
+#   bouts      from X_bouts.jld if it exists, else from the ISI threshold (shared by A and B)
+# `channel` is the analog input that carries the microphone (1-based, as in the GUI).
+# Prints B − A per feature and writes syllables.csv, bouts.csv, files.csv, compare.csv.
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, Printf, NativeFileDialog
 
-nch(path) = lowercase(splitext(path)[2]) in (".h5", ".hdf5") ? wavesurfer_nchannels(path) : 1
+# Same type as USV_registration_GUI (Necessities/GUItype.jl), so JLD loads boxes without
+# "reconstructing" warnings.
+struct USVBox
+    x1::Float64
+    y1::Float64
+    x2::Float64
+    y2::Float64
+end
+
+function nch(path)
+    a = only(recording_sources([path])).audio
+    a !== nothing && lowercase(splitext(a)[2]) in (".h5", ".hdf5") ? wavesurfer_nchannels(a) : 1
+end
 
 function pick_recording(prompt, startdir)
     println(prompt, " — choose a file in the window that just opened")
-    p = pick_file(startdir; filterlist="h5,hdf5,wav")
+    p = pick_file(startdir; filterlist="h5,hdf5,wav,jld")
     isempty(p) && (println("Cancelled."); exit(1))
     println("  ", p)
     return p
@@ -49,11 +64,19 @@ else
     outdir = length(ARGS) >= 4 ? ARGS[4] : joinpath(pwd(), "compare_out")
 end
 
-println("\nRunning detection and features…")
+println("\nSources:")
+for (side, f) in (("A", file_a), ("B", file_b))
+    s = only(recording_sources([f]))
+    println("  $side ($(s.name)): syllables ", s.jld === nothing ? "detected from $(basename(s.audio))" : "from $(basename(s.jld))",
+            ", bouts ", s.bouts === nothing ? "from ISI threshold" : "from $(basename(s.bouts))",
+            s.audio === nothing ? "  (no audio: timestamps only)" : "")
+end
+println("\nRunning…")
 table, results, syl, bts, info = compare_files(file_a, file_b; channel, outdir)
 
-@printf("\nA = %s\nB = %s\nchannel %d, bout threshold %.0f ms (%s)\n\n",
-        file_a, file_b, channel, 1000info.threshold_s, info.method)
+@printf("\nA = %s\nB = %s\nchannel %d, bout threshold %s\n\n", file_a, file_b, channel,
+        info.method == :annotated ? "— (bouts annotated)" :
+        @sprintf("%.0f ms (%s; for recordings without _bouts.jld)", 1000info.threshold_s, info.method))
 @printf("%-10s %-20s %10s %10s %10s  %-23s %7s %6s %6s\n",
         "level", "feature", "A", "B", "B − A", "95% CI", "Cliff δ", "n_A", "n_B")
 for r in table

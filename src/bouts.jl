@@ -9,9 +9,20 @@
 # Bouts are only *segmented* here, never time-aligned: the embedding model uses
 # statistics pooling, which ignores order and alignment.
 
-"""ISIs (s) between consecutive events of one file (sorted by onset)."""
-isis(events::AbstractVector{USVEvent}) =
-    [events[i+1].onset - events[i].offset for i in 1:length(events)-1]
+"""
+ISIs (s) between consecutive events of one file (sorted by onset): the next onset minus
+the latest offset so far. With overlapping boxes (a short box inside a long one) the gap is
+measured from the end of the long box, not the inner one. Negative = overlap.
+"""
+function isis(events::AbstractVector{USVEvent})
+    out = Vector{Float64}(undef, max(length(events) - 1, 0))
+    last_off = -Inf
+    for i in 1:length(events)-1
+        last_off = max(last_off, events[i].offset)
+        out[i] = events[i+1].onset - last_off
+    end
+    return out
+end
 
 """
     isi_threshold(isis; default=0.25, min_n=30, nbins=60, min_separability=0.5)
@@ -66,30 +77,49 @@ Bout index (1, 2, …) for every event; a new bout starts whenever ISI > thresho
 """
 function segment_bouts(events::AbstractVector{USVEvent}, thr::Real)
     ids = Vector{Int}(undef, length(events))
+    g = isis(events)
     b = 0
     for i in eachindex(events)
-        if i == 1 || events[i].onset - events[i-1].offset > thr
-            b += 1
-        end
+        (i == 1 || g[i-1] > thr) && (b += 1)
         ids[i] = b
     end
     return ids
 end
 
-"""Per-bout summary rows (timing features kept separately from spectral features)."""
-function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int})
+"""
+    bout_table(events, ids; bounds=nothing) -> rows
+
+Per-bout summary rows (timing features kept separately from spectral features).
+Without `bounds`, a bout spans its first onset to its latest offset. With `bounds`
+(annotated bouts, vector of (onset, offset)), bout `j` spans `bounds[j]` and holds the
+events with `ids .== j` (it may hold none); events with id 0 are outside every bout.
+`ibi_before_s` / `ibi_after_s`: silence between this bout and the previous / next one
+(onset − previous bout's offset); NaN for the first / last bout of a file.
+"""
+function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int}; bounds=nothing)
     rows = NamedTuple[]
-    for b in unique(ids)
+    if bounds === nothing
+        bs = unique(ids)
+        on = [minimum(e.onset for e in events[ids .== b]) for b in bs]
+        off = [maximum(e.offset for e in events[ids .== b]) for b in bs]
+    else
+        bs = collect(1:length(bounds))
+        on, off = first.(bounds), last.(bounds)
+    end
+    nanmean(v) = isempty(v) ? NaN : mean(v)
+    for (j, b) in enumerate(bs)
         ev = events[ids .== b]
         g = isis(ev)
         durs = [e.offset - e.onset for e in ev]
-        span = ev[end].offset - ev[1].onset
-        push!(rows, (bout=b, onset=ev[1].onset, offset=ev[end].offset, n_syllables=length(ev),
+        span = off[j] - on[j]
+        push!(rows, (bout=b, onset=on[j], offset=off[j], n_syllables=length(ev),
                      duration_s=span, syllable_rate_hz=length(ev) / span,
-                     mean_syll_dur_ms=1000mean(durs),
-                     mean_isi_ms=isempty(g) ? NaN : 1000mean(g),
+                     mean_syll_dur_ms=1000nanmean(durs),
+                     mean_isi_ms=1000nanmean(g),
                      cv_isi=length(g) < 2 ? NaN : std(g) / mean(g),
-                     duty_cycle=sum(durs) / span))
+                     duty_cycle=isempty(durs) ? 0.0 : min(sum(durs) / span, 1.0),
+                     ibi_before_s=j == 1 ? NaN : on[j] - off[j-1],
+                     ibi_after_s=j == length(bs) ? NaN : on[j+1] - off[j]))
     end
     return rows
 end
