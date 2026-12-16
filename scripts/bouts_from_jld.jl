@@ -96,7 +96,7 @@ elseif info.method == :otsu
 else
     @printf("Bout threshold %.0f ms (default: %s)\n", 1000info.threshold_s, info.reason)
 end
-println("$(info.n_isi) ISIs from $(length(files)) file(s)\n")
+println("$(info.n_isi) ISIs from $(count(f -> f.bout_source == "isi", files)) recording(s) without _bouts.jld\n")
 
 med(v) = (v = sort(filter(!isnan, Float64.(v))); isempty(v) ? NaN : (v[(end+1)÷2] + v[end÷2+1]) / 2)
 @printf("%-24s %8s %6s %9s %10s %11s %10s %10s %9s\n", "file", "syll", "bouts", "syll/bout",

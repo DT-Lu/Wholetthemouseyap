@@ -135,13 +135,16 @@ function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, out
         mkpath(outdir)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
         CSV.write(joinpath(outdir, "bouts.csv"), bts)
-        CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts))
+        CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts; threshold_s=info.threshold_s))
     end
     return results, syl, bts, info
 end
 
-"""One row per recording: sources, length, counts, per-minute rates."""
-function file_table(results::Vector{FileResult}, syl, bts)
+"""
+One row per recording: sources, length, counts, per-minute rates, and the ISI bout
+threshold used (`bout_threshold_s`; NaN where bouts are annotated).
+"""
+function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN)
     rows = NamedTuple[]
     for r in results
         m = r.meta
@@ -152,7 +155,8 @@ function file_table(results::Vector{FileResult}, syl, bts)
                      channel=m.audio == "" ? 0 : m.channel, recording_s=m.recording_s,
                      n_syllables=length(r.events), n_bouts=nb, n_outside_bouts=nout,
                      syllables_per_min=60length(r.events) / m.recording_s,
-                     bouts_per_min=60nb / m.recording_s))
+                     bouts_per_min=60nb / m.recording_s,
+                     bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN))
     end
     return rows
 end

@@ -77,6 +77,21 @@ measured from the latest offset so far, so the inner box cannot split a bout.
 
 Command line: `julia --project=. scripts/bouts_from_jld.jl a.jld b.h5 --channel=2 --threshold=150 --outdir=out`
 
+## Checking bouts by eye
+
+1. Double-click `run_plot.bat` (or `julia --project=. scripts/plot_bouts.jl`)
+2. Choose a results folder written by the steps above (`bouts_out` or `compare_<A>_vs_<B>`)
+
+Plots go to `<folder>/plots`:
+- `isi_histogram.png`: gaps between consecutive syllables (log scale) with the bout
+  threshold, for recordings without `X_bouts.jld`. Two humps with the line in the valley =
+  sensible threshold.
+- `<recording>_pNN.png`: spectrogram pages. In the strip above: syllables (blue = in a bout,
+  red = outside every annotated bout) and numbered bouts (orange = ISI threshold, purple =
+  annotated). The title says where syllables and bouts came from.
+
+Command line: `julia --project=. scripts/plot_bouts.jl bouts_out [plots_dir] --files=m01 --t0=10 --t1=40 --row-s=4 --rows=5 --max-pages=3`
+
 ## Running
 
 ```bash

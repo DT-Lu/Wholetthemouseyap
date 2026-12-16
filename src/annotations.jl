@@ -115,5 +115,5 @@ function bouts_from_jld(paths::AbstractVector{<:AbstractString}; channel::Int=1,
                         default::Real=0.25, outdir=nothing, fp::FeatureParams=FeatureParams())
     pp = PipelineParams(feature=fp, isi_default=Float64(default))
     results, syl, bts, info = run_files(paths; channel, threshold, outdir, pp)
-    return syl, bts, file_table(results, syl, bts), info
+    return syl, bts, file_table(results, syl, bts; threshold_s=info.threshold_s), info
 end
