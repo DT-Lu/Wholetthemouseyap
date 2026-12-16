@@ -111,10 +111,11 @@ function bouts_from_jld(paths::AbstractVector{<:AbstractString}; channel::Int=1,
             floor_ = noise_floor(x, fs, fp.spec)
             feats = [e.offset <= rec_s ? syllable_features(x, fs, e; fp, floor=floor_) : _NAN_FEATURES for e in ev]
         end
+        g = isis(ev)
         for (i, e) in enumerate(ev)
             push!(syl, merge((file=p.name, syllable=i, bout=ids[i], onset_s=e.onset, offset_s=e.offset,
                               duration_ms=1000 * (e.offset - e.onset),
-                              isi_before_ms=i == 1 ? NaN : 1000 * (e.onset - ev[i-1].offset)), feats[i]))
+                              isi_before_ms=i == 1 ? NaN : 1000 * g[i-1]), feats[i]))
         end
         isempty(ev) || foreach(b -> push!(bts, merge((file=p.name,), b)), bout_table(ev, ids))
         push!(files, (file=p.name, jld=p.jld, h5=something(p.h5, ""), channel=p.h5 === nothing ? 0 : channel,

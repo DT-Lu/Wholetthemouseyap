@@ -53,7 +53,10 @@ loaded.
 
 Output in `bouts_out` next to the first file: `syllable_bouts.csv` (bout of each syllable,
 ISI before it, acoustic features), `bouts.csv` (one row per bout: syllables, duration,
-rate, ISI, duty cycle) and `files.csv` (one row per recording: length, counts, rates).
+rate, ISI, duty cycle, silence before / after the bout `ibi_before_s` / `ibi_after_s`) and `files.csv` (one row per recording: length, counts, rates).
+
+Overlapping boxes (a short box drawn inside a long one) are allowed: each gap is measured
+from the latest offset so far, so the inner box cannot split a bout.
 
 Command line: `julia --project=. scripts/bouts_from_jld.jl a.jld b.h5 --channel=2 --threshold=150 --outdir=out`
 
@@ -100,7 +103,15 @@ compare_groups(syl, :center_khz; a="control", b="treated")   # signed b − a, a
   keep `snr_db` as a covariate. HNR is computed on noise-floor-subtracted energy, so it
   describes the call, not the recording SNR.
 - **Contour coefficients** follow the generator's convention exactly:
-  `center = c0`, `sweep = 2·c1`, `arch = −1.5·c2`.
+  `center = c0`, `sweep = 2·c1`, `arch = −1.5·c2`. `slope_khz_per_s` = sweep / contour
+  length: the sweep *rate*, so a short and a long call with the same kHz change differ.
+- **Jitter / shimmer / HNR are entangled with FM.** Fast frequency modulation lowers HNR
+  (≈ 14 dB in the synthetic sweeps) and raises jitter. Read them together with the contour
+  features, not as independent "voice quality" axes.
+- **WaveSurfer `.h5`**: `channel` counts *active* analog inputs only (inactive ones are not
+  stored). All sweeps are joined back to back (`load_wavesurfer(...; sweeps=1)` for one).
+  Old header layouts and files without scaling coefficients are read; for versions before
+  0.9125 the sample rate is corrected to the board's real clock (300 kHz → 300 300.3 Hz).
 - **Level- and spectrum-shape features are channel-sensitive** (harmonic ratio especially:
   a microphone tilt of a few dB per 10 kHz moves the 2f/f ratio by tens of dB). Use
   `batch_center` before comparing them, if batches are crossed with groups.

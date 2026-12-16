@@ -63,11 +63,11 @@ function run_files(files::AbstractVector; channel::Int=1, outdir=nothing,
     return results, syl, bts, info
 end
 
-const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :arch_khz,
+const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope_khz_per_s, :arch_khz,
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
-    :cv_isi, :duty_cycle)
+    :cv_isi, :duty_cycle, :ibi_before_s)
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
