@@ -178,3 +178,31 @@ Run `julia --project=. test/runtests.jl` after instantiating the project.
 
 Plot titles containing non-Latin characters require a font supported by Makie
 with those glyphs; Unicode file paths do not require such a font.
+
+## Frequency dynamics within a bout
+
+Each row of `bouts.csv` also describes the ordered sequence of syllable
+`f_mean_khz` values. The recording-median deviation columns remain unchanged.
+
+- `seq_global_sd_khz` is the sample SD. `seq_local_jitter_pct` uses mean absolute
+  first differences and `seq_rap_jitter_pct` uses mean absolute second differences
+  divided by three. Both are percentages of the bout mean. `seq_roughness_khz`
+  is the RMS second difference. `seq_autocorr_lag1` is the Pearson correlation
+  of neighboring values. Strong alternation can give a value near −1.
+- `sequence_features(f)` fits a line plus one sinusoid by syllable index.
+  See `seq_wave_amplitude_khz`, `seq_wave_period_syll`, `seq_wave_r2`,
+  `seq_trend_khz_per_syll` and `seq_residual_{sd_khz,jitter_pct,rap_pct}`.
+  Residual percentages still use the original mean.
+- `sequence_features(f; t=onsets)` fits the same model using actual onset
+  seconds. See `seq_wave_period_s`, `seq_trend_khz_per_s` and the corresponding
+  `seq_time_wave_*` and `seq_time_residual_*` columns. Repeated or unordered
+  onsets disable only the time fit.
+
+Nonfinite or nonpositive frequencies leave gaps. Differences require intact
+pairs or triples. Fits require 12 valid syllables by default; unavailable
+statistics are NaN. A flat or linear sequence has zero amplitude and undefined
+period and R². The 300-frequency search requires two cycles and at least three
+median sample intervals per cycle, excluding a strict two-syllable alternation.
+R² measures the reduction in squared error relative to the line alone. Even
+shuffled data can yield a high score. For inference, compare with surrogate
+sequences using the same full frequency search.

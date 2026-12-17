@@ -16,6 +16,7 @@ include("audio.jl")
 include("detect.jl")
 include("bouts.jl")
 include("features.jl")
+include("sequence.jl")
 include("speaker.jl")
 include("annotations.jl")
 include("analysis.jl")
@@ -23,7 +24,7 @@ include("analysis.jl")
 export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, SpecParams, spectrogram, spec_frames, noise_floor, band_bins,
        DetectParams, USVEvent, detect_usv,
        isis, isi_threshold, segment_bouts, bout_table,
-       FeatureParams, syllable_features,
+       FeatureParams, syllable_features, sequence_features,
        BoutSample, bout_logspec, log_floor, channel_correct, fit_standardizer, standardize,
        TrainParams, train_embedder, embed, nap_fit, nap_apply, postprocess,
        eer, verification_eval, batch_leak, closed_set_accuracy,

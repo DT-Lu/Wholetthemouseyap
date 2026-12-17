@@ -324,7 +324,10 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
         rows = r.bouts !== nothing ? bout_table(r.events, ids; bounds=r.bouts) :
                isempty(r.events) ? NamedTuple[] : bout_table(r.events, ids)
         for b in rows
-            push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ)))
+            idx = findall(==(b.bout), ids)
+            seq = _sequence_columns([r.features[i].f_mean_khz for i in idx],
+                                    [r.events[i].onset for i in idx])
+            push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ), seq))
         end
     end
     return syl, bts, merge(info, (threshold_s=thr, n_isi=length(all_isi)))
