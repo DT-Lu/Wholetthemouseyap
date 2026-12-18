@@ -12,7 +12,7 @@
 #   isi_histogram.png   gaps between consecutive syllables (log scale) with the bout threshold,
 #                       for recordings whose bouts come from the ISI threshold. Two clear humps
 #                       with the line in the valley = the threshold is sensible.
-#   <rec>_pNN.png       spectrogram pages (30–110 kHz, dB above the noise floor). In a strip
+#   <rec>_pNN.png       spectrogram pages (0–125 kHz, limited by Nyquist; dB above the noise floor). In a strip
 #                       above the band: syllables as ticks (blue = in a bout, red = outside
 #                       every annotated bout), numbered bouts as orange bars (solid = from the
 #                       ISI threshold, purple = annotated in X_bouts.jld); bout edges as lines.
@@ -22,7 +22,7 @@
 #   --files=m01,m03   only recordings whose name contains one of these strings
 #   --t0=12 --t1=30   only this time window (s) of each recording
 #   --row-s=4         seconds per row          --rows=5   rows per page
-#   --max-pages=3     pages per recording (long recordings produce many)
+#   --max-pages=3     optional page limit per recording (default 0 = all pages)
 #   --db-max=30       colour scale top, dB above noise floor
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
@@ -31,7 +31,7 @@ using .USVPipeline, CSV, CairoMakie, Statistics, Printf
 function parse_cli(args)
     pos = String[]
     o = Dict{Symbol,Any}(:files => nothing, :t0 => 0.0, :t1 => Inf, :row_s => 4.0, :rows => 5,
-                         :max_pages => 3, :db_max => 30.0)
+                         :max_pages => 0, :db_max => 30.0)
     for a in args
         if startswith(a, "--")
             k, v = split(a[3:end], "="; limit=2)
@@ -43,6 +43,9 @@ function parse_cli(args)
             push!(pos, a)
         end
     end
+    o[:row_s] > 0 && isfinite(o[:row_s]) || error("--row-s must be positive and finite")
+    o[:rows] > 0 || error("--rows must be positive")
+    o[:max_pages] >= 0 || error("--max-pages must be nonnegative (0 = all pages)")
     return pos, o
 end
 
@@ -99,7 +102,7 @@ if !isempty(isi_recs)
 end
 
 # ── spectrogram pages ─────────────────────────────────────────────────
-sp = SpecParams()
+sp = SpecParams(fmin=0.0, fmax=125e3)
 
 """Downsample columns of M to at most `n` by max-pooling (keeps short calls visible)."""
 function pool_cols(M, n)
@@ -125,12 +128,18 @@ for rec in recs
     rows = collect(t0:o[:row_s]:t1-1e-9)
     pages = collect(Iterators.partition(rows, o[:rows]))
     for (pi, page) in enumerate(pages)
-        pi > o[:max_pages] && (@info "$(rec.file): $(length(pages) - o[:max_pages]) more page(s) not drawn (--max-pages)"; break)
+        if o[:max_pages] > 0 && pi > o[:max_pages]
+            @info "$(rec.file): $(length(pages) - o[:max_pages]) more page(s) not drawn (--max-pages); omitted time $(first(page))–$(t1) s"
+            break
+        end
+        page_t0, page_t1 = first(page), min(last(page) + o[:row_s], t1)
+        page_bouts = count(b -> b.offset > page_t0 && b.onset < page_t1, B)
+        page_syllables = count(s -> s.offset_s > page_t0 && s.onset_s < page_t1, S)
         local fig = Figure(size=(1500, 230 * length(page) + 60))
         Label(fig[0, 1], @sprintf("%s (ch %d) — syllables %s, bouts %s — %d bouts, %d syllables in %.1f–%.1f s",
                                   rec.file, rec.channel, rec.syllable_source,
                                   rec.bout_source == "isi" ? "from ISI threshold" : "annotated",
-                                  length(B), length(S), t0, t1); fontsize=16, tellwidth=false)
+                                  page_bouts, page_syllables, page_t0, page_t1); fontsize=16, tellwidth=false)
         local hm
         for (ri, r0) in enumerate(page)
             r1 = min(r0 + o[:row_s], t1)
@@ -139,11 +148,11 @@ for rec in recs
             Z = clamp.(10 .* log10.(spec_frames(x, fs, sp, fr) ./ floor_ .+ 1e-12), 0, o[:db_max])
             Zp, k = pool_cols(Z, 2400)
             tt = r0 .+ ((0:size(Zp, 2)-1) .* k .* sp.hop ./ fs)
-            top = freqs[end] / 1000
+            top = min(sp.fmax, fs / 2) / 1000
             strip = 0.30 * (top - freqs[1] / 1000)          # annotation strip above the band
             ax = Axis(fig[ri, 1]; ylabel="kHz", xlabel=ri == length(page) ? "time (s)" : "",
                       limits=((r0, r0 + o[:row_s]), (freqs[1] / 1000, top + strip)),
-                      yticks=0:20:Int(floor(top)))
+                      yticks=0:25:125)
             hm = heatmap!(ax, tt, freqs ./ 1000, permutedims(Zp); colormap=:grays,
                           colorrange=(0, o[:db_max]))
             for (sel, col) in ((s -> s.bout != 0, :dodgerblue), (s -> s.bout == 0, :red))
