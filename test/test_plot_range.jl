@@ -1,0 +1,32 @@
+using Test, Random, WAV, CSV
+root = dirname(@__DIR__)
+out = mktempdir()
+mkpath(out)
+# Four short pages reproduce the former three-page truncation cheaply. The
+# last page contains tones below 30 kHz and above 110 kHz.
+fs = 250_000
+x = 1e-3 .* randn(Xoshiro(11), 300_000)
+for i in eachindex(x)
+    t = (i-1) / fs
+    if 0.98 < t < 1.12
+        x[i] += .04 * sin(2pi*10e3*t) + .04 * sin(2pi*120e3*t)
+    end
+end
+wav = joinpath(out,"range.wav")
+wavwrite(x,wav; Fs=fs, nbits=16, compression=WAV.WAVE_FORMAT_PCM)
+CSV.write(joinpath(out,"files.csv"), [(file="range", file_index=1, audio=wav, channel=1,
+    bout_source="annotated", syllable_source="annotated", bout_threshold_s=NaN)])
+CSV.write(joinpath(out,"syllables.csv"), [(file="range",file_index=1,bout=1,onset_s=.98,offset_s=1.12,isi_before_ms=NaN)])
+CSV.write(joinpath(out,"bouts.csv"), [(file="range",file_index=1,bout=1,onset=.98,offset=1.12)])
+script = joinpath(root,"scripts/plot_bouts.jl")
+run(`$(Base.julia_cmd()) --project=$root $script $out --row-s=0.3 --rows=1`)
+@testset "All recording pages by default" begin
+    @test all(isfile(joinpath(out,"plots","range_p$(lpad(i,2,'0')).png")) for i in 1:4)
+    @test !isfile(joinpath(out,"plots","range_p05.png"))
+end
+limited = joinpath(out,"limited")
+run(`$(Base.julia_cmd()) --project=$root $script $out $limited --row-s=0.3 --rows=1 --max-pages=1`)
+@testset "Explicit page cap" begin
+    @test isfile(joinpath(limited,"range_p01.png"))
+    @test !isfile(joinpath(limited,"range_p02.png"))
+end
