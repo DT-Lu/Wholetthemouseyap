@@ -183,3 +183,57 @@ Run `julia --project=. test/runtests.jl` after instantiating the project.
 
 Plot titles containing non-Latin characters require a font supported by Makie
 with those glyphs; Unicode file paths do not require such a font.
+
+## Frequency dynamics within a bout
+
+Each row of `bouts.csv` also describes the ordered sequence of syllable
+`f_mean_khz` values. The recording-median deviation columns remain unchanged.
+
+- `seq_global_sd_khz` is the sample SD. `seq_local_jitter_pct` uses mean absolute
+  first differences and `seq_rap_jitter_pct` uses mean absolute second differences
+  divided by three. Both are percentages of the bout mean. `seq_roughness_khz`
+  is the RMS second difference. `seq_autocorr_lag1` is the Pearson correlation
+  of neighboring values. Strong alternation can give a value near −1.
+- `sequence_features(f)` fits a line plus one sinusoid by syllable index.
+  See `seq_wave_amplitude_khz`, `seq_wave_period_syll`, `seq_wave_r2`,
+  `seq_trend_khz_per_syll` and `seq_residual_{sd_khz,jitter_pct,rap_pct}`.
+  Residual percentages still use the original mean.
+- `sequence_features(f; t=onsets)` fits the same model using actual onset
+  seconds. See `seq_wave_period_s`, `seq_trend_khz_per_s` and the corresponding
+  `seq_time_wave_*` and `seq_time_residual_*` columns. Repeated or unordered
+  onsets disable only the time fit.
+
+Nonfinite or nonpositive frequencies leave gaps. Differences require intact
+pairs or triples. Fits require 12 valid syllables by default; unavailable
+statistics are NaN. A flat or linear sequence has zero amplitude and undefined
+period and R². The 300-frequency search requires two cycles and at least three
+median sample intervals per cycle, excluding a strict two-syllable alternation.
+R² measures the reduction in squared error relative to the line alone. Even
+shuffled data can yield a high score. For inference, compare with surrogate
+sequences using the same full frequency search.
+
+## Intensity: deviation and dynamics, the same way as frequency
+
+Syllable level is `snr_db`: the call's ridge level in dB above the recording's noise
+floor. Within one recording, level differences are true dB ratios; across recordings the
+absolute level depends on microphone gain and distance, so compare deviations, not levels.
+
+- Deviation from the recording median (same rules as frequency, in dB; no %-columns,
+  because dB differences are already ratios):
+  - `syllables.csv`: `level_dev_from_rec_db` (signed), `level_abs_dev_db`
+  - `bouts.csv`: `level_bout_median_db`, `level_bout_offset_db`, `level_dev_mad_db`, `n_level_valid`
+  - `files.csv`: `level_rec_median_db` (setup-dependent), `level_dev_mad_db`, `n_level_valid`
+- Dynamics within a bout (`bouts.csv`, prefix `lvl_seq_`): the same statistics as the
+  frequency `seq_` columns, with step sizes in dB instead of % of the mean —
+  `lvl_seq_global_sd_db`, `lvl_seq_local_step_db` (mean |Δ| between neighbouring syllables),
+  `lvl_seq_rap_step_db`, `lvl_seq_roughness_db`, `lvl_seq_autocorr_lag1`, the wave fit by
+  syllable index (`lvl_seq_wave_amplitude_db`, `lvl_seq_wave_period_syll`, `lvl_seq_wave_r2`,
+  `lvl_seq_trend_db_per_syll`, `lvl_seq_residual_{sd,step,rap}_db`) and by onset time
+  (`lvl_seq_wave_period_s`, `lvl_seq_trend_db_per_s`, `lvl_seq_time_wave_*`,
+  `lvl_seq_time_residual_*`). The same limits apply: 12 valid syllables for the fits,
+  and R² is not a significance test.
+- A slow level trend within a bout can be the mouse moving relative to the microphone,
+  not a vocal change. `shimmer_apq3_pct` remains the within-syllable (frame-to-frame)
+  intensity measure; these columns are between syllables.
+- `compare_files` adds `level_abs_dev_db` (syllable level, bootstrap CI) and
+  `level_dev_mad_db` (recording level).
