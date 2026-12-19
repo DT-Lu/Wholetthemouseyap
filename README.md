@@ -92,6 +92,14 @@ Plots go to `<folder>/plots`:
 - `<recording>_pNN.png`: spectrogram pages. In the strip above: syllables (blue = in a bout,
   red = outside every annotated bout) and numbered bouts (orange = ISI threshold, purple =
   annotated). The title shows that page's time range, counts, and annotation sources.
+- `bout_dynamics.png`: the bout dynamics columns, one dot per bout and one column per
+  recording (bar = median). Frequency on top, intensity below: spread SD, neighbour
+  correlation, trend per s, wave p (red dots = p ≤ `--wave-alpha`, default 0.05).
+- `<recording>_seq_pNN.png`: one row per bout (`--seq-rows`, default 6), showing syllable
+  mean frequency and level against onset time. Each panel draws the recording median
+  (dashed), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
+  bout's column values are in the panel title. Use these pages to check what a number
+  means before you trust it. No audio needed.
 
 By default, **the entire recording** is plotted, in 20-second pages (5 rows × 4 s).
 The spectrogram displays **0–125 kHz**, or up to Nyquist if the sampling rate is
