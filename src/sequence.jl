@@ -1,123 +1,109 @@
-# Compute differences only within uninterrupted runs of measured syllables.
-function _differences(y, indices)
-    pairs = diff(indices) .== 1
-    triples = pairs[1:end-1] .& pairs[2:end]
-    d = diff(y)
-    return d[pairs], diff(d)[triples]
-end
-
-_mean_abs(d) = isempty(d) ? NaN : mean(abs, d)
+# Dynamics of an ordered per-syllable value within a bout: mean frequency (kHz) or level (dB).
+#
+# Each bout gets one column per question (prefix f_ or level_, unit khz or db):
+#   how much?          *_within_sd       SD of the bout's syllable values
+#   in what pattern?   *_neighbour_corr  correlation of neighbouring syllables after removing the
+#                                        straight-line trend: + gradual, 0 random order,
+#                                        − alternating (needs ≥ min_pairs neighbouring pairs)
+#   drifting?          *_trend_*_per_s   slope over onset time (fitted together with the wave
+#                                        when one is fitted, else a straight line)
+#   rhythmic?          *_wave_amp, *_wave_period_s, *_wave_r2, *_wave_p
+#                                        best sinusoid on top of the line; R² = share of the
+#                                        variance left by the line that the wave explains;
+#                                        p = shuffle test of that R² (needs ≥ min_n syllables)
+# Step-size measures (mean |Δ|, RAP, RMS second difference, residual SD) were dropped: on
+# mixed synthetic sequences they correlate ≥ 0.9 with each other and with within_sd /
+# neighbour_corr, which together carry the same information.
 
 """
-    sequence_features(f; t=0:length(f)-1, min_n=12, n_grid=300, positive=true)
+    sequence_features(v; t=0:length(v)-1, positive=true, min_pairs=8, min_n=12,
+                      n_grid=300, n_perm=199, seed=1)
 
-Analyze an ordered per-syllable value: mean frequency (kHz) or level (dB). Period and
-slope use the units of t. Nonfinite values are gaps, and so are nonpositive ones unless
-`positive=false` (for dB levels). Duplicate or unordered times suppress the fit but leave
-order-based statistics available. Wave R² measures improvement over a linear trend, not
-statistical significance.
+Dynamics of the ordered values `v` (one per syllable, in onset order) at times `t`.
+Nonfinite values are gaps, and so are nonpositive ones unless `positive=false` (dB).
+Neighbouring pairs never span a gap. Times must increase for the trend and wave fits;
+otherwise those are NaN. The wave is searched from 2 cycles per bout up to one cycle per 3
+median syllable intervals (`n_grid` candidates); `wave_p` is the share of `n_perm` shuffles
+of the values (same times) whose best R² is at least as high, so it accounts for that search.
 
-Step sizes are returned both in the value's own units (`local_step`, `rap_step`,
-`residual_step`, `residual_rap_step`) and as % of the mean (`*_jitter_pct`, `*_rap_pct`);
-use the former for dB, where a % of the mean has no meaning.
+Returns `(n_valid, within_sd, neighbour_corr, trend_per_t, wave_amplitude, wave_period,
+wave_r2, wave_p)`; unavailable statistics are NaN. A straight or flat sequence has
+`wave_amplitude = 0`.
 """
-function sequence_features(f::AbstractVector; t=0:length(f)-1, min_n=12, n_grid=300, positive::Bool=true)
-    length(t) == length(f) || throw(DimensionMismatch("one time per syllable required"))
-    min_n >= 5 && n_grid >= 2 || throw(ArgumentError("require min_n ≥ 5 and n_grid ≥ 2"))
-    idx = findall(i -> isfinite(f[i]) && (!positive || f[i] > 0) && isfinite(t[i]), eachindex(f))
-    y = Float64[f[i] for i in idx]
+function sequence_features(v::AbstractVector; t=0:length(v)-1, positive::Bool=true,
+                           min_pairs::Int=8, min_n::Int=12, n_grid::Int=300, n_perm::Int=199,
+                           seed::Integer=1)
+    length(t) == length(v) || throw(DimensionMismatch("one time per syllable required"))
+    min_n >= 5 && n_grid >= 2 && min_pairs >= 2 ||
+        throw(ArgumentError("require min_n ≥ 5, n_grid ≥ 2, min_pairs ≥ 2"))
+    idx = findall(i -> isfinite(v[i]) && (!positive || v[i] > 0) && isfinite(t[i]), eachindex(v))
+    y = Float64[v[i] for i in idx]
     x = Float64[t[i] for i in idx]
     n = length(y)
-    scale = n == 0 ? NaN : 100 / mean(y)
-    d, dd = _differences(y, idx)
-    pairs = findall(==(1), diff(idx))
-    a, b = y[pairs], y[pairs .+ 1]
-    lag1 = length(a) >= 2 && !allequal(a) && !allequal(b) ? cor(a, b) : NaN
-    raw = (n_syllables=n, global_sd_khz=n >= 2 ? std(y) : NaN,
-           local_step=_mean_abs(d), rap_step=_mean_abs(dd) / 3,
-           local_jitter_pct=scale * _mean_abs(d), rap_jitter_pct=scale * _mean_abs(dd) / 3,
-           roughness_khz=isempty(dd) ? NaN : sqrt(mean(abs2, dd)), autocorr_lag1=lag1)
-    unavailable = (trend=NaN, wave_amplitude_khz=NaN, wave_frequency=NaN,
-                   wave_period=NaN, wave_r2=NaN, residual_sd_khz=NaN,
-                   residual_step=NaN, residual_rap_step=NaN,
-                   residual_jitter_pct=NaN, residual_rap_pct=NaN)
-    if n < min_n || !all(>(0), diff(x))
-        return merge(raw, unavailable)
+    out = (n_valid=n, within_sd=n >= 2 ? std(y) : NaN, neighbour_corr=NaN, trend_per_t=NaN,
+           wave_amplitude=NaN, wave_period=NaN, wave_r2=NaN, wave_p=NaN)
+    n < 3 && return out
+
+    # neighbour correlation of what is left after a straight line over syllable order
+    P = hcat(ones(n), Float64.(idx))
+    r = y .- P * (P \ y)
+    k = findall(==(1), diff(idx))
+    if length(k) >= min_pairs && sum(abs2, r) > eps(Float64)^2 * sum(abs2, y) * 100   # not a straight line
+        a, b = r[k], r[k .+ 1]
+        out = merge(out, (neighbour_corr=std(a) > 0 && std(b) > 0 ? cor(a, b) : NaN,))
     end
 
-    x .-= first(x)
-    X = hcat(ones(n), x)
-    linear = X \ y
-    residual = y - X * linear
-    baseline = sum(abs2, residual)
-    if baseline <= eps(Float64)^2 * sum(abs2, y) * 100
-        return merge(raw, unavailable, (trend=linear[2], wave_amplitude_khz=0.0,
-                     residual_sd_khz=0.0, residual_step=0.0, residual_rap_step=0.0,
-                     residual_jitter_pct=0.0, residual_rap_pct=0.0))
-    end
+    all(>(0), diff(x)) || return out
+    xc = x .- first(x)
+    X = hcat(ones(n), xc)
+    line = X \ y
+    out = merge(out, (trend_per_t=line[2],))
+    n < min_n && return out
+    base = sum(abs2, y - X * line)
+    base <= eps(Float64)^2 * sum(abs2, y) * 100 && return merge(out, (wave_amplitude=0.0,))
+    lo, hi = 2 / last(xc), 1 / (3 * median(diff(xc)))
+    hi >= lo || return out
 
-    # Search at least two cycles, with at least three median intervals per cycle.
-    lo, hi = 2 / last(x), 1 / (3 * median(diff(x)))
-    best = baseline
-    slope, amplitude, frequency = linear[2], 0.0, NaN
-    if hi >= lo
-        M = hcat(X, zeros(n, 2))
-        for ν in range(lo, hi; length=n_grid)
-            M[:, 3] .= sinpi.(2ν .* x)
-            M[:, 4] .= cospi.(2ν .* x)
-            c = M \ y
-            r = y - M * c
-            sse = sum(abs2, r)
-            if sse < best
-                best, residual = sse, r
-                slope, amplitude, frequency = c[2], hypot(c[3], c[4]), ν
+    # SSE of each model from orthonormal bases, so a shuffle costs one product per candidate
+    νs = range(lo, hi; length=n_grid)
+    Q0 = Matrix(qr(X).Q)
+    Qs = [Matrix(qr(hcat(X, sinpi.(2ν .* xc), cospi.(2ν .* xc))).Q) for ν in νs]
+    function fit(z)                        # z centred → (best R², best candidate or 0)
+        zz = sum(abs2, z)
+        b0 = zz - sum(abs2, Q0' * z)
+        j, s = 0, b0
+        for (i, Q) in enumerate(Qs)
+            si = zz - sum(abs2, Q' * z)
+            if si < s
+                j, s = i, si
             end
         end
+        return (b0 > 0 ? clamp(1 - s / b0, 0.0, 1.0) : 0.0), j
     end
-    rd, rdd = _differences(residual, idx)
-    return merge(raw, (trend=slope, wave_amplitude_khz=amplitude,
-                       wave_frequency=frequency, wave_period=1 / frequency,
-                       wave_r2=hi >= lo ? 1 - best / baseline : NaN,
-                       residual_sd_khz=std(residual),
-                       residual_step=_mean_abs(rd), residual_rap_step=_mean_abs(rdd) / 3,
-                       residual_jitter_pct=scale * _mean_abs(rd),
-                       residual_rap_pct=scale * _mean_abs(rdd) / 3))
-end
-
-function _sequence_columns(f, onsets)
-    s = sequence_features(f)
-    time = sequence_features(f; t=onsets)
-    return (seq_global_sd_khz=s.global_sd_khz, seq_local_jitter_pct=s.local_jitter_pct,
-            seq_rap_jitter_pct=s.rap_jitter_pct, seq_roughness_khz=s.roughness_khz,
-            seq_autocorr_lag1=s.autocorr_lag1,
-            seq_wave_amplitude_khz=s.wave_amplitude_khz, seq_wave_period_syll=s.wave_period,
-            seq_wave_r2=s.wave_r2, seq_trend_khz_per_syll=s.trend,
-            seq_residual_sd_khz=s.residual_sd_khz, seq_residual_jitter_pct=s.residual_jitter_pct,
-            seq_residual_rap_pct=s.residual_rap_pct,
-            seq_wave_period_s=time.wave_period, seq_trend_khz_per_s=time.trend,
-            seq_time_wave_amplitude_khz=time.wave_amplitude_khz, seq_time_wave_r2=time.wave_r2,
-            seq_time_residual_sd_khz=time.residual_sd_khz,
-            seq_time_residual_jitter_pct=time.residual_jitter_pct,
-            seq_time_residual_rap_pct=time.residual_rap_pct)
+    yc = y .- mean(y)
+    r2, j = fit(yc)
+    j == 0 && return merge(out, (wave_amplitude=0.0, wave_r2=0.0, wave_p=1.0))
+    ν = νs[j]
+    c = hcat(X, sinpi.(2ν .* xc), cospi.(2ν .* xc)) \ y
+    rng = MersenneTwister(seed)
+    p = n_perm > 0 ? (1 + count(_ -> first(fit(shuffle(rng, yc))) >= r2, 1:n_perm)) / (1 + n_perm) : NaN
+    # with a wave fitted, its slope is the drift: a partial last cycle no longer tilts the line
+    return merge(out, (trend_per_t=c[2], wave_amplitude=hypot(c[3], c[4]), wave_period=1 / ν,
+                       wave_r2=r2, wave_p=p))
 end
 
 """
-Bout columns for the ordered syllable levels (dB above the noise floor, `snr_db`): the
-same statistics as `_sequence_columns`, with step sizes in dB instead of % of the mean.
+    _dynamics_columns(v, onsets; prefix, unit, positive=true)
+
+Bout columns `<prefix>_within_sd_<unit>`, `<prefix>_neighbour_corr`,
+`<prefix>_trend_<unit>_per_s`, `<prefix>_wave_amp_<unit>`, `<prefix>_wave_period_s`,
+`<prefix>_wave_r2`, `<prefix>_wave_p` from `sequence_features(v; t=onsets)`.
 """
-function _level_sequence_columns(L, onsets)
-    s = sequence_features(L; positive=false)
-    time = sequence_features(L; t=onsets, positive=false)
-    return (lvl_seq_global_sd_db=s.global_sd_khz, lvl_seq_local_step_db=s.local_step,
-            lvl_seq_rap_step_db=s.rap_step, lvl_seq_roughness_db=s.roughness_khz,
-            lvl_seq_autocorr_lag1=s.autocorr_lag1,
-            lvl_seq_wave_amplitude_db=s.wave_amplitude_khz, lvl_seq_wave_period_syll=s.wave_period,
-            lvl_seq_wave_r2=s.wave_r2, lvl_seq_trend_db_per_syll=s.trend,
-            lvl_seq_residual_sd_db=s.residual_sd_khz, lvl_seq_residual_step_db=s.residual_step,
-            lvl_seq_residual_rap_db=s.residual_rap_step,
-            lvl_seq_wave_period_s=time.wave_period, lvl_seq_trend_db_per_s=time.trend,
-            lvl_seq_time_wave_amplitude_db=time.wave_amplitude_khz, lvl_seq_time_wave_r2=time.wave_r2,
-            lvl_seq_time_residual_sd_db=time.residual_sd_khz,
-            lvl_seq_time_residual_step_db=time.residual_step,
-            lvl_seq_time_residual_rap_db=time.residual_rap_step)
+function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractString, positive::Bool=true)
+    s = sequence_features(Float64[x for x in v]; t=Float64[x for x in onsets], positive)
+    P, U = prefix, unit
+    names = Symbol.(("$(P)_within_sd_$U", "$(P)_neighbour_corr", "$(P)_trend_$(U)_per_s",
+                     "$(P)_wave_amp_$U", "$(P)_wave_period_s", "$(P)_wave_r2", "$(P)_wave_p"))
+    return NamedTuple{names}((s.within_sd, s.neighbour_corr, s.trend_per_t, s.wave_amplitude,
+                              s.wave_period, s.wave_r2, s.wave_p))
 end

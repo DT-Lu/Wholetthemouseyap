@@ -171,7 +171,9 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db, :f_abs_dev_pct,
     :level_abs_dev_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
-    :cv_isi, :duty_cycle, :ibi_before_s)
+    :cv_isi, :duty_cycle, :ibi_before_s,
+    :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s,
+    :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s)
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
@@ -367,8 +369,8 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
         for b in rows
             idx = findall(==(b.bout), ids)
             on = [r.events[i].onset for i in idx]
-            seq = _sequence_columns([r.features[i].f_mean_khz for i in idx], on)
-            lseq = _level_sequence_columns(_levels(r.features[idx]), on)
+            seq = _dynamics_columns([r.features[i].f_mean_khz for i in idx], on; prefix="f", unit="khz")
+            lseq = _dynamics_columns(_levels(r.features[idx]), on; prefix="level", unit="db", positive=false)
             push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ), seq,
                              get(lstat.bout, b.bout, _NAN_BOUT_LEVEL), lseq))
         end

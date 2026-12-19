@@ -18,12 +18,21 @@
 #                       ISI threshold, purple = annotated in X_bouts.jld); bout edges as lines.
 #                       Each page = `--rows` rows of `--row-s` seconds. The page title says
 #                       where the syllables and bouts came from (annotated / detected).
+#   bout_dynamics.png   the bout dynamics columns of bouts.csv, one dot per bout and one column
+#                       per recording (bar = median): frequency on top, intensity below;
+#                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
+#                       − alternating), trend per s, and wave p (dashed line = --wave-alpha).
+#   <rec>_seq_pNN.png   one row per bout: syllable mean frequency and level against onset time,
+#                       the recording median (dashed), the fitted trend, and the fitted wave
+#                       when its p ≤ --wave-alpha; the row title gives the bout's columns.
+#                       Needs no audio.
 # Options
 #   --files=m01,m03   only recordings whose name contains one of these strings
 #   --t0=12 --t1=30   only this time window (s) of each recording
 #   --row-s=4         seconds per row          --rows=5   rows per page
 #   --max-pages=3     optional page limit per recording (default 0 = all pages)
 #   --db-max=30       colour scale top, dB above noise floor
+#   --seq-rows=6      bouts per sequence page    --wave-alpha=0.05   draw waves with p ≤ this
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, CSV, CairoMakie, Statistics, Printf
@@ -31,14 +40,15 @@ using .USVPipeline, CSV, CairoMakie, Statistics, Printf
 function parse_cli(args)
     pos = String[]
     o = Dict{Symbol,Any}(:files => nothing, :t0 => 0.0, :t1 => Inf, :row_s => 4.0, :rows => 5,
-                         :max_pages => 0, :db_max => 30.0)
+                         :max_pages => 0, :db_max => 30.0, :seq_rows => 6,
+                         :wave_alpha => 0.05)
     for a in args
         if startswith(a, "--")
             k, v = split(a[3:end], "="; limit=2)
             k = Symbol(replace(k, "-" => "_"))
             haskey(o, k) || error("unknown option --$k")
             o[k] = k === :files ? String.(split(v, ",")) :
-                   k in (:rows, :max_pages) ? parse(Int, v) : parse(Float64, v)
+                   k in (:rows, :max_pages, :seq_rows) ? parse(Int, v) : parse(Float64, v)
         else
             push!(pos, a)
         end
@@ -46,6 +56,8 @@ function parse_cli(args)
     o[:row_s] > 0 && isfinite(o[:row_s]) || error("--row-s must be positive and finite")
     o[:rows] > 0 || error("--rows must be positive")
     o[:max_pages] >= 0 || error("--max-pages must be nonnegative (0 = all pages)")
+    o[:seq_rows] > 0 || error("--seq-rows must be positive")
+    0 <= o[:wave_alpha] <= 1 || error("--wave-alpha must be in [0, 1]")
     return pos, o
 end
 
@@ -98,6 +110,119 @@ if !isempty(isi_recs)
         axislegend(axh; position=:rt)
         save(joinpath(outdir, "isi_histogram.png"), fig)
         @info "isi_histogram.png: threshold $(round(1000thr; digits=1)) ms, $(length(lg)) gaps"
+    end
+end
+
+stem_of(rec) = name_counts[rec.file] > 1 ? "$(rec.file)_file$(rec.file_index)" : rec.file
+
+# ── bout dynamics (columns of bouts.csv) ─────────────────────────────
+# (variable prefix, unit in the column name, axis unit, syllable column, recording-median column)
+const DYN = (("f", "khz", "kHz", :f_mean_khz, :f_rec_median_khz, "frequency"),
+             ("level", "db", "dB", :snr_db, :level_rec_median_db, "intensity"))
+col(r, c) = hasproperty(r, c) ? num(getproperty(r, c)) : NaN
+recbouts = [[b for b in bouts if recording_key(b) == recording_key(rec) &&
+             b.offset > o[:t0] && b.onset < o[:t1]] for rec in recs]
+has_dyn = !isempty(bouts) && hasproperty(first(bouts), :f_within_sd_khz)
+has_dyn || @warn "bouts.csv has no dynamics columns (f_within_sd_khz, …): rerun the pipeline; no dynamics plots"
+
+if has_dyn
+    panels = ((p, u) -> ("$(p)_within_sd_$u", "spread SD"),
+              (p, u) -> ("$(p)_neighbour_corr", "neighbour corr"),
+              (p, u) -> ("$(p)_trend_$(u)_per_s", "trend / s"),
+              (p, u) -> ("$(p)_wave_p", "wave p"))
+    labels = [stem_of(r) for r in recs]
+    local fig = Figure(size=(max(1100, 4 * 70 * length(recs) + 300), 720))
+    Label(fig[0, 1:4], "Bout dynamics — one dot per bout, bar = median; empty = too few syllables (NaN)";
+          fontsize=16, tellwidth=false)
+    for (row, (p, u, U, _, _, what)) in enumerate(DYN), (c, pan) in enumerate(panels)
+        name, title = pan(p, u)
+        unit = endswith(name, "_corr") || endswith(name, "_p") ? "" : endswith(name, "_per_s") ? " ($U/s)" : " ($U)"
+        ax = Axis(fig[row, c]; title="$what: $title$unit", xticks=(1:length(recs), labels),
+                  xticklabelrotation=length(recs) > 3 ? π / 4 : 0.0)
+        nnan = 0
+        for (ri, B) in enumerate(recbouts)
+            v = [col(b, Symbol(name)) for b in B]
+            ok = filter(isfinite, v)
+            nnan += length(v) - length(ok)
+            isempty(ok) && continue
+            jit = 0.25 .* (((1:length(ok)) .* 0.618034) .% 1 .- 0.5)   # deterministic jitter
+            sig = endswith(name, "_p") ? (ok .<= o[:wave_alpha]) : falses(length(ok))
+            scatter!(ax, ri .+ jit, ok; color=[q ? (:firebrick, 0.9) : (:steelblue, 0.7) for q in sig],
+                     markersize=7)
+            linesegments!(ax, [Point2f(ri - 0.3, median(ok)), Point2f(ri + 0.3, median(ok))];
+                          color=:black, linewidth=2.5)
+        end
+        endswith(name, "_corr") && (hlines!(ax, [0.0]; color=:gray60); ylims!(ax, -1.05, 1.05))
+        endswith(name, "_per_s") && hlines!(ax, [0.0]; color=:gray60)
+        if endswith(name, "_p")
+            hlines!(ax, [o[:wave_alpha]]; color=:red, linestyle=:dash)
+            ylims!(ax, -0.02, 1.02)
+        end
+        xlims!(ax, 0.4, length(recs) + 0.6)
+        nnan > 0 && text!(ax, 0.98, 0.98; text="$nnan NaN", space=:relative, align=(:right, :top),
+                          fontsize=11, color=:gray40)
+    end
+    save(joinpath(outdir, "bout_dynamics.png"), fig)
+    @info "wrote bout_dynamics.png"
+end
+
+"""Trend (+ wave when `period` is finite) refitted on (t, y), as `sequence_features` fits it."""
+function dyn_curve(t, y, period)
+    xc = t .- first(t)
+    X = isfinite(period) ? hcat(ones(length(t)), xc, sinpi.(2xc ./ period), cospi.(2xc ./ period)) :
+        hcat(ones(length(t)), xc)
+    c = X \ y
+    tt = range(first(t), last(t); length=200)
+    z = tt .- first(t)
+    yy = c[1] .+ c[2] .* z
+    isfinite(period) && (yy = yy .+ c[3] .* sinpi.(2z ./ period) .+ c[4] .* cospi.(2z ./ period))
+    return tt, yy
+end
+
+fmt(x; d=2) = isfinite(x) ? string(round(x; digits=d)) : "–"
+
+if has_dyn
+    for (rec, B) in zip(recs, recbouts)
+        S = [s for s in syls if recording_key(s) == recording_key(rec) && s.bout != 0]
+        isempty(B) && continue
+        pages = collect(Iterators.partition(sort(B; by=b -> b.onset), o[:seq_rows]))
+        for (pi, page) in enumerate(pages)
+            if o[:max_pages] > 0 && pi > o[:max_pages]
+                @info "$(rec.file): $(length(pages) - o[:max_pages]) more sequence page(s) not drawn (--max-pages)"
+                break
+            end
+            local fig = Figure(size=(1500, 260 * length(page) + 60))
+            Label(fig[0, 1:2], "$(rec.file) — syllable sequences per bout (dashed = recording median, " *
+                  "line = trend, curve = wave with p ≤ $(o[:wave_alpha]))"; fontsize=16, tellwidth=false)
+            for (ri, b) in enumerate(page), (ci, (p, u, U, sc, rc, what)) in enumerate(DYN)
+                ss = sort([s for s in S if s.bout == b.bout]; by=s -> s.onset_s)
+                t = [num(s.onset_s) for s in ss]
+                y = [col(s, sc) for s in ss]
+                keep = [isfinite(y[i]) && (p != "f" || y[i] > 0) for i in eachindex(y)]
+                t, y = t[keep], y[keep]
+                g(n) = col(b, Symbol(n))
+                wp = g("$(p)_wave_p")
+                wave = isfinite(wp) && wp <= o[:wave_alpha]
+                ttl = @sprintf("bout %d, %s: SD %s %s · neighbour r %s · trend %s %s/s · wave p %s%s",
+                               b.bout, what, fmt(g("$(p)_within_sd_$u")), U, fmt(g("$(p)_neighbour_corr")),
+                               fmt(g("$(p)_trend_$(u)_per_s")), U, fmt(wp; d=3),
+                               wave ? @sprintf(" (%s %s, %s s)", fmt(g("$(p)_wave_amp_$u")), U,
+                                               fmt(g("$(p)_wave_period_s"); d=3)) : "")
+                ax = Axis(fig[ri, ci]; title=ttl, titlesize=12, titlealign=:left, ylabel=U,
+                          xlabel=ri == length(page) ? "onset (s)" : "")
+                m = col(rec, rc)
+                isfinite(m) && hlines!(ax, [m]; color=:gray50, linestyle=:dash)
+                isempty(t) && continue
+                scatterlines!(ax, t, y; color=ci == 1 ? :steelblue : :darkorange, markersize=8, linewidth=1)
+                if length(t) >= 3 && all(>(0), diff(t))
+                    tt, yy = dyn_curve(t, y, wave ? g("$(p)_wave_period_s") : NaN)
+                    lines!(ax, tt, yy; color=wave ? :firebrick : :black, linewidth=2)
+                end
+            end
+            out = joinpath(outdir, @sprintf("%s_seq_p%02d.png", stem_of(rec), pi))
+            save(out, fig)
+            @info "wrote $out"
+        end
     end
 end
 
@@ -173,8 +298,7 @@ for rec in recs
             end
         end
         Colorbar(fig[1:length(page), 2], hm; label="dB above noise floor")
-        stem = name_counts[rec.file] > 1 ? "$(rec.file)_file$(rec.file_index)" : rec.file
-        out = joinpath(outdir, @sprintf("%s_p%02d.png", stem, pi))
+        out = joinpath(outdir, @sprintf("%s_p%02d.png", stem_of(rec), pi))
         save(out, fig)
         @info "wrote $out"
     end
