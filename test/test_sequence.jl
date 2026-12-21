@@ -103,3 +103,17 @@ end
     _, rows0, _ = assemble_tables([r0]; threshold=0.3)
     @test isnan(only(rows0).level_dev_mad_db) && isnan(only(rows0).level_within_sd_db)
 end
+
+@testset "Trend: plain line unless the wave is significant" begin
+    rng = Xoshiro(21)
+    t = collect(0:0.07:0.07 * 29)                       # 30 syllables, 2 s
+    y = 70 .+ 3 .* t .+ randn(rng, 30)                  # drift + noise, no rhythm
+    s = sequence_features(y; t)
+    plain = hcat(ones(30), t .- t[1]) \ y
+    @test s.wave_p > 0.05                               # the best noise wave is not significant…
+    @test s.trend_per_t == plain[2]                     # …so it does not change the trend
+    # the same values with α = 1 accept any wave: the trend becomes the joint fit's
+    s1 = sequence_features(y; t, wave_alpha=1.0)
+    @test s1.trend_per_t != plain[2]
+    @test s1.wave_p == s.wave_p && s1.wave_amplitude == s.wave_amplitude
+end

@@ -355,7 +355,7 @@ recording, including those outside annotated bouts):
 |---|---|---|
 | how much do the syllables vary? | `*_within_sd_*` | SD of the bout's syllable values |
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
-| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time; fitted together with the wave when one is fitted, so an unfinished last cycle is not counted as drift |
+| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ 0.05); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
 | is there a rhythm? | `*_wave_amp_*`, `*_wave_period_s`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
 
 Notes:
