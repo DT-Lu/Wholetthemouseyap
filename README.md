@@ -99,9 +99,15 @@ shared.
 
 Two cautions:
 
-- Deviation columns (`f_abs_dev_pct`, `level_abs_dev_db`) are measured from each
-  recording's *own* median over all its syllables. That reference itself depends on how many
-  long bouts the recording has, so these columns can still differ after matching.
+- Deviation columns are measured from the **median of the recording's syllables in the same
+  band** (`f_abs_dev_band_pct`, `level_abs_dev_band_db`, also written to `syllables.csv`),
+  not from the median over all its syllables (`f_abs_dev_pct`, `level_abs_dev_db`). The
+  recording-wide median itself depends on how many long bouts the recording has. On the
+  synthetic pair, that alone made B − A = +2.1 %; with band medians it is +0.3 % (CI covers 0).
+  The median, not the mean, is used: these columns measure *absolute* distance, which is
+  smallest about the median, and one stray ridge frame cannot drag it. With two call types
+  (say 50 and 70 kHz) neither centre is typical, and the deviation mostly measures how far
+  apart the types are.
 - Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
   duration in seconds; `length_bins=nothing` turns matching off.
 
@@ -286,7 +292,9 @@ measured between neighbouring frames, not cycles: a 70 kHz call has too few samp
 | `flatness` | 0–1 | Wiener entropy of the call band: 0 = pure tone, 1 = white noise | tonal USVs sit near 0 (≈ 10⁻⁵ for clean synthetic tones); compare orders of magnitude |
 
 `f_dev_from_rec_khz`, `f_abs_dev_pct`, `level_dev_from_rec_db` and `level_abs_dev_db`: see the
-next section.
+next section. `compare_h5.jl` also writes `f_dev_from_band_khz`, `f_abs_dev_band_pct`,
+`level_dev_from_band_db` and `level_abs_dev_band_db`: the same measures, taken from the median of
+the recording's syllables in bouts of the same length band. Use these when comparing recordings.
 
 ### Bouts (`bouts.csv`): one row per bout
 

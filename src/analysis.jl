@@ -264,6 +264,45 @@ function cliffs_delta(a::AbstractVector, b::AbstractVector)
 end
 
 """
+    band_deviation(syllables, boutlen; edges=BOUT_LENGTH_BINS) -> syllables
+
+Adds the deviation of each syllable from the median of **its recording's syllables in bouts
+of the same length band** (see `length_matched_difference`), so a recording's mix of short
+and long bouts no longer shifts its reference:
+  f_dev_from_band_khz, f_abs_dev_band_pct   (f_mean_khz; % of the band median)
+  level_dev_from_band_db, level_abs_dev_band_db   (snr_db)
+`boutlen[(mouse_id, bout)]` is each bout's length in the unit of `edges`. Syllables outside
+every bout, values that are not finite, and bands with fewer than 2 valid values get NaN.
+The median, not the mean, is the reference: it is the centre that minimises the absolute
+deviations these columns measure, and one stray frame cannot move it.
+"""
+function band_deviation(rows::AbstractVector, boutlen::AbstractDict; edges=BOUT_LENGTH_BINS)
+    band(r) = r.bout == 0 || !haskey(boutlen, (r.mouse_id, r.bout)) ? 0 :
+              length_bin(boutlen[(r.mouse_id, r.bout)], edges)
+    val(r, c) = hasproperty(r, c) && getproperty(r, c) isa Real ? Float64(getproperty(r, c)) : NaN
+    keys_ = [(r.mouse_id, band(r)) for r in rows]
+    function refs(c)
+        ref = Dict{Tuple{Int,Int},Float64}()
+        for key in unique(keys_)
+            key[2] == 0 && continue
+            v = filter(isfinite, [val(rows[i], c) for i in eachindex(rows) if keys_[i] == key])
+            ref[key] = length(v) >= 2 ? median(v) : NaN
+        end
+        return ref
+    end
+    rf, rl = refs(:f_mean_khz), refs(:snr_db)
+    out = similar(rows, NamedTuple)
+    for (i, r) in enumerate(rows)
+        k = keys_[i]
+        fr, lr = get(rf, k, NaN), get(rl, k, NaN)
+        df, dl = val(r, :f_mean_khz) - fr, val(r, :snr_db) - lr
+        out[i] = merge(r, (f_dev_from_band_khz=df, f_abs_dev_band_pct=100abs(df) / fr,
+                           level_dev_from_band_db=dl, level_abs_dev_band_db=abs(dl)))
+    end
+    return out
+end
+
+"""
     compare_files(file_a, file_b; channel=1, channel_b=channel, label_a, label_b,
                   features, bout_features, length_by=:n_syllables,
                   length_bins=BOUT_LENGTH_BINS, outdir=nothing, nboot=5000, seed=1, pp)
@@ -284,6 +323,10 @@ bands that both recordings have. For syllables, its bootstrap resamples whole bo
 Syllables outside every annotated bout (bout = 0) have no bout length and are left out of
 matched rows. Matched rows have `matched = "<length_by> bands"`. Their `n_a` / `n_b` count the
 values in shared bands, and `bouts_a` / `bouts_b` count the bouts those values come from.
+The deviation features `f_abs_dev_pct` / `level_abs_dev_db` (from the recording's median) are
+replaced by `f_abs_dev_band_pct` / `level_abs_dev_band_db` (from the median of the recording's
+syllables in the same band; `band_deviation`, also added to `syllables.csv`), because the
+recording median itself depends on the mix of bout lengths.
 The length columns themselves (`LENGTH_FEATURES`) are compared over all bouts. Pass
 `length_bins=nothing` to compare everything unmatched, as before. The per-band numbers are
 written to `compare_by_length.csv`.
@@ -368,6 +411,13 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
         push!(table, (level="recording", feature=name, matched="", median_a=Float64(fa), median_b=Float64(fb),
                       diff=Float64(fb - fa), ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1,
                       bouts_a=nb(ra), bouts_b=nb(rb)))
+    end
+    if length_bins !== nothing
+        # deviations from the recording's median *within the band*, not over all its syllables
+        syl = band_deviation(syl, boutlen; edges=length_bins)
+        outdir === nothing || CSV.write(joinpath(outdir, "syllables.csv"), syl)
+        swap = Dict(:f_abs_dev_pct => :f_abs_dev_band_pct, :level_abs_dev_db => :level_abs_dev_band_db)
+        features = [get(swap, f, f) for f in features]
     end
     foreach(f -> addrow("syllable", syl, f), features)
     foreach(f -> addrow("bout", bts, f), bout_features)
