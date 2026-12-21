@@ -111,6 +111,7 @@ end
 println("(medians over bouts; rec/rates need the audio)")
 println("\nWritten to $outdir:")
 println("  syllables.csv  one row per syllable: bout (0 = outside annotated bouts), ISI before it",
-        isempty(with_h5) ? "" : ", acoustic features")
+        all(s -> s.audio === nothing, srcs) ? "" : ", acoustic features, deviation from the recording median and from the\n" *
+        "                 median of its bout-length band (*_band_*: compare recordings with these)")
 println("  bouts.csv      one row per bout")
 println("  files.csv      one row per recording, with the source of syllables and bouts")

@@ -5,8 +5,9 @@
 #   in what pattern?   *_neighbour_corr  correlation of neighbouring syllables after removing the
 #                                        straight-line trend: + gradual, 0 random order,
 #                                        − alternating (needs ≥ min_pairs neighbouring pairs)
-#   drifting?          *_trend_*_per_s   slope over onset time (fitted together with the wave
-#                                        when one is fitted, else a straight line)
+#   drifting?          *_trend_*_per_s   slope over onset time: of the line fitted together with
+#                                        the wave when the wave is significant (p ≤ wave_alpha),
+#                                        else of a plain straight line
 #   rhythmic?          *_wave_amp, *_wave_period_s, *_wave_r2, *_wave_p
 #                                        best sinusoid on top of the line; R² = share of the
 #                                        variance left by the line that the wave explains;
@@ -17,7 +18,7 @@
 
 """
     sequence_features(v; t=0:length(v)-1, positive=true, min_pairs=8, min_n=12,
-                      n_grid=300, n_perm=199, seed=1)
+                      n_grid=300, n_perm=199, seed=1, wave_alpha=0.05)
 
 Dynamics of the ordered values `v` (one per syllable, in onset order) at times `t`.
 Nonfinite values are gaps, and so are nonpositive ones unless `positive=false` (dB).
@@ -25,6 +26,10 @@ Neighbouring pairs never span a gap. Times must increase for the trend and wave 
 otherwise those are NaN. The wave is searched from 2 cycles per bout up to one cycle per 3
 median syllable intervals (`n_grid` candidates); `wave_p` is the share of `n_perm` shuffles
 of the values (same times) whose best R² is at least as high, so it accounts for that search.
+`trend_per_t` is the slope of a plain straight line, unless the wave is significant
+(`wave_p ≤ wave_alpha`): then it is the slope of the line fitted together with the wave, so an
+unfinished last cycle is not counted as drift. A wave that is only noise does not change the
+trend. `plot_bouts.jl` draws the same line (its `--wave-alpha` should match).
 
 Returns `(n_valid, within_sd, neighbour_corr, trend_per_t, wave_amplitude, wave_period,
 wave_r2, wave_p)`; unavailable statistics are NaN. A straight or flat sequence has
@@ -32,7 +37,7 @@ wave_r2, wave_p)`; unavailable statistics are NaN. A straight or flat sequence h
 """
 function sequence_features(v::AbstractVector; t=0:length(v)-1, positive::Bool=true,
                            min_pairs::Int=8, min_n::Int=12, n_grid::Int=300, n_perm::Int=199,
-                           seed::Integer=1)
+                           seed::Integer=1, wave_alpha::Real=0.05)
     length(t) == length(v) || throw(DimensionMismatch("one time per syllable required"))
     min_n >= 5 && n_grid >= 2 && min_pairs >= 2 ||
         throw(ArgumentError("require min_n ≥ 5, n_grid ≥ 2, min_pairs ≥ 2"))
@@ -87,8 +92,9 @@ function sequence_features(v::AbstractVector; t=0:length(v)-1, positive::Bool=tr
     c = hcat(X, sinpi.(2ν .* xc), cospi.(2ν .* xc)) \ y
     rng = MersenneTwister(seed)
     p = n_perm > 0 ? (1 + count(_ -> first(fit(shuffle(rng, yc))) >= r2, 1:n_perm)) / (1 + n_perm) : NaN
-    # with a wave fitted, its slope is the drift: a partial last cycle no longer tilts the line
-    return merge(out, (trend_per_t=c[2], wave_amplitude=hypot(c[3], c[4]), wave_period=1 / ν,
+    # only a significant wave takes over the drift (its joint fit keeps a partial last cycle from
+    # tilting the line); a noise wave leaves the plain line's slope
+    return merge(out, (trend_per_t=isfinite(p) && p <= wave_alpha ? c[2] : line[2], wave_amplitude=hypot(c[3], c[4]), wave_period=1 / ν,
                        wave_r2=r2, wave_p=p))
 end
 

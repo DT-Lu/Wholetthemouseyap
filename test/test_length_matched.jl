@@ -51,16 +51,23 @@ end
     # one recording: bout 1 (short, 3 syllables) around 60 kHz, bout 2 (long, 10) around 80
     rows = NamedTuple[]
     for (b, n, f0) in ((1, 3, 60.0), (2, 10, 80.0)), i in 1:n
-        push!(rows, (mouse_id=1, bout=b, f_mean_khz=f0 + (i % 2 == 0 ? 1.0 : -1.0), snr_db=50.0 + i))
+        push!(rows, (file_index=1, mouse_id=1, bout=b, f_mean_khz=f0 + (i % 2 == 0 ? 1.0 : -1.0), snr_db=50.0 + i))
     end
-    push!(rows, (mouse_id=1, bout=0, f_mean_khz=70.0, snr_db=40.0))   # outside every bout
-    out = band_deviation(rows, Dict((1, 1) => 3.0, (1, 2) => 10.0))
+    push!(rows, (file_index=1, mouse_id=1, bout=0, f_mean_khz=70.0, snr_db=40.0))   # outside every bout
+    bts = [(file_index=1, mouse_id=1, bout=1, n_syllables=3), (file_index=1, mouse_id=1, bout=2, n_syllables=10)]
+    out = band_deviation(rows, bts)
     # each bout is measured against its own band (60 / 80 kHz), not the recording's ~79 kHz
     @test [r.f_dev_from_band_khz for r in out[1:3]] ≈ [0, 2, 0]   # 59, 61, 59 → median 59
     @test all(r -> abs(r.f_dev_from_band_khz) == 1.0, out[4:13])   # 79/81 around 80
     @test out[4].f_abs_dev_band_pct ≈ 100 * 1 / 80
     @test out[4].level_dev_from_band_db ≈ 51 - median(51:60)
     @test isnan(out[end].f_dev_from_band_khz)                 # stray syllable: no band
-    one = band_deviation(rows[1:1], Dict((1, 1) => 3.0))      # < 2 values in the band
+    @test out[4].f_band_median_khz == 80 && out[1].level_band_median_db == 52
+    one = band_deviation(rows[1:1], bts[1:1])                 # < 2 values in the band
     @test isnan(only(one).f_abs_dev_band_pct)
+    # two recordings of the same mouse keep separate references (file_index, not mouse_id)
+    r2 = [merge(r, (file_index=2, f_mean_khz=r.f_mean_khz + 10)) for r in rows]
+    b2 = [merge(b, (file_index=2,)) for b in bts]
+    both = band_deviation(vcat(rows, r2), vcat(bts, b2))
+    @test both[4].f_band_median_khz == 80 && both[length(rows) + 4].f_band_median_khz == 90
 end

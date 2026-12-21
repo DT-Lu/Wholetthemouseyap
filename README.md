@@ -100,7 +100,7 @@ shared.
 Two cautions:
 
 - Deviation columns are measured from the **median of the recording's syllables in the same
-  band** (`f_abs_dev_band_pct`, `level_abs_dev_band_db`, also written to `syllables.csv`),
+  band** (`f_abs_dev_band_pct`, `level_abs_dev_band_db`, in every `syllables.csv`),
   not from the median over all its syllables (`f_abs_dev_pct`, `level_abs_dev_db`). The
   recording-wide median itself depends on how many long bouts the recording has. On the
   synthetic pair, that alone made B − A = +2.1 %; with band medians it is +0.3 % (CI covers 0).
@@ -152,12 +152,17 @@ Plots go to `<folder>/plots`:
   lines are the length bands the comparison uses; each recording's band medians are drawn
   as lines. The last panel counts bouts per band per recording, so you can see how much
   data the length-matched comparison has.
+- `band_deviation.png`: per length band and recording, the band median that each syllable's
+  deviation is measured from (left; dashed = the recording median it replaces) and the
+  syllables' |deviation| from it (right), for frequency and intensity. If the band medians
+  climb with bout length, the recording median would have mixed bout length into every
+  deviation.
 - `bout_dynamics.png`: the bout dynamics columns, one dot per bout and one column per
   recording (bar = median). Frequency on top, intensity below: spread SD, neighbour
   correlation, trend per s, wave p (red dots = p ≤ `--wave-alpha`, default 0.05).
 - `<recording>_seq_pNN.png`: one row per bout (`--seq-rows`, default 6), showing syllable
   mean frequency and level against onset time. Each panel draws the recording median
-  (dashed), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
+  (dashed), the median of the bout's length band (dotted green), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
   bout's column values are in the panel title. Use these pages to check what a number
   means before you trust it. No audio needed.
 
@@ -292,9 +297,11 @@ measured between neighbouring frames, not cycles: a 70 kHz call has too few samp
 | `flatness` | 0–1 | Wiener entropy of the call band: 0 = pure tone, 1 = white noise | tonal USVs sit near 0 (≈ 10⁻⁵ for clean synthetic tones); compare orders of magnitude |
 
 `f_dev_from_rec_khz`, `f_abs_dev_pct`, `level_dev_from_rec_db` and `level_abs_dev_db`: see the
-next section. `compare_h5.jl` also writes `f_dev_from_band_khz`, `f_abs_dev_band_pct`,
-`level_dev_from_band_db` and `level_abs_dev_band_db`: the same measures, taken from the median of
-the recording's syllables in bouts of the same length band. Use these when comparing recordings.
+next section. Every `syllables.csv` (`bouts_from_jld.jl` and `compare_h5.jl`) also has
+`f_band_median_khz`, `f_dev_from_band_khz`, `f_abs_dev_band_pct` and `level_band_median_db`,
+`level_dev_from_band_db`, `level_abs_dev_band_db`: the same measures, taken from the median of
+the recording's syllables in bouts of the same length band (NaN outside bouts). Use these
+when comparing recordings.
 
 ### Bouts (`bouts.csv`): one row per bout
 
@@ -348,7 +355,7 @@ recording, including those outside annotated bouts):
 |---|---|---|
 | how much do the syllables vary? | `*_within_sd_*` | SD of the bout's syllable values |
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
-| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time; fitted together with the wave when one is fitted, so an unfinished last cycle is not counted as drift |
+| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ 0.05); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
 | is there a rhythm? | `*_wave_amp_*`, `*_wave_period_s`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
 
 Notes:
