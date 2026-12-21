@@ -20,6 +20,9 @@ discrimination for mouse USVs, in Julia.
   src/annotations.jl            recording sources: audio + syllable / bout annotations (.jld, X_bouts.jld)
   scripts/bouts_from_jld.jl     bout segmentation of annotated syllables (+ features from .h5)
   run_bouts.bat                 Windows: double-click → select .jld / .h5 files → bouts
+  src/batches.jl                two batches of recordings: animal-level permutation test + FDR
+  scripts/compare_batches.jl    compare two batches, plot, list significant changes
+  run_compare_batches.bat       Windows: double-click → select batch A, batch B → comparison
 ```
 
 ## Which syllables and bouts are used
@@ -111,6 +114,76 @@ Two cautions:
 - Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
   duration in seconds; `length_bins=nothing` turns matching off.
 
+## Comparing two batches of recordings
+
+Two groups of recordings (control vs treated, day 1 vs day 7, …), several files each.
+
+1. Double-click `run_compare_batches.bat` and select all recordings of batch **A**, then all of
+   batch **B** (every recording then counts as its own animal), **or**
+2. write a `manifest.csv` and run `julia --project=. scripts/compare_batches.jl manifest.csv [outdir]`:
+
+   | path | batch | mouse_id | channel |
+   |---|---|---|---|
+   | day1/m1.h5 | control | m1 | 1 |
+   | day1/m2.h5 | control | m2 | 1 |
+   | day7/m1.h5 | treated | m1 | 1 |
+
+   `path` is relative to the manifest's folder; any of `X.h5` / `X.wav` / `X.jld` works and the
+   annotations next to it are used as everywhere else. The first label in the file is A.
+   `mouse_id` and `channel` are optional. Also: `--a=a1.h5,a2.h5 --b=b1.h5,b2.h5`, `--fdr=0.05`,
+   `--channel=1`, `--label-a=…`, `--label-b=…`.
+
+In Julia: `table, units, = compare_batches(files_a, files_b; label_a, label_b, outdir)` with
+files as paths or `(path=…, mouse_id=…, channel=…)`, then `significant_changes(table)`.
+
+**What is compared.** The unit is the **animal**, never the syllable or the bout: 5000
+syllables from 4 mice are 4 observations, and treating them as 5000 makes everything
+"significant".
+
+1. Per animal and feature: the median over its syllables (or bouts) **within each bout-length
+   band**, as in the two-recording comparison (syllable deviation features use the band-median
+   versions `f_abs_dev_band_pct`, `level_abs_dev_band_db`). Recording-level rates
+   (`syllables_per_min`, `bouts_per_min`) and the length features themselves (`n_syllables`,
+   `duration_s`) are compared over all bouts, so a change in bout length shows up there.
+2. Per band: B − A of the animal values; bands are averaged with weights n_A·n_B/(n_A+n_B).
+   A band present in one batch only is not compared (shown faded in the plot).
+3. **Design.** Without `mouse_id`, or with different mice in the two batches: *unpaired*,
+   p from shuffling the batch labels across animals. With the same mice in both batches:
+   *paired*, each mouse against itself, p from flipping the sign of each mouse's difference
+   (mice in one batch only are left out, with a warning). Pairing removes the mouse-to-mouse
+   offset, which is usually the largest source of variance in USV features.
+4. Effect size: Hedges' g (paired: Cohen's dz), with a bootstrap CI over animals; the
+   difference has a bootstrap CI too.
+5. All features together: Benjamini–Hochberg q; **significant = q ≤ fdr** (default 0.05).
+
+**How many animals.** With few animals the permutation test cannot give a small p, however
+large the effect: `p_min` (in the table and printed) is the smallest p the design can reach.
+
+| design | animals | p_min |
+|---|---|---|
+| unpaired | 3 vs 3 | 0.10 |
+| unpaired | 4 vs 4 | 0.029 |
+| unpaired | 5 vs 5 | 0.0079 |
+| paired | 5 mice | 0.0625 |
+| paired | 6 mice | 0.031 |
+| paired | 8 mice | 0.0078 |
+
+With ~30 features under FDR, one change alone needs p ≲ 0.05/30 ≈ 0.0016 (about 7 vs 7
+unpaired, 10–11 mice paired); several changes together pass at larger p. Below that, read the
+effect sizes and their CIs, not the significance flag; the script says so when it applies.
+
+**Outputs** (in `outdir`; default `compare_batches_out` next to the manifest, next to the
+first A file with the file selector, or in the current folder with `--a`/`--b`):
+`syllables.csv`, `bouts.csv`, `files.csv` (+ `batch`, `unit`; `plot_bouts.jl` works on the
+folder), `batch_compare.csv` (level, feature, design, matched, mean_a, mean_b, diff, ci_lo, ci_hi,
+hedges_g, g_lo, g_hi, p, p_min, exact, units_a, units_b, q, significant), `batch_units.csv`
+(one value per animal, band and feature: what the test saw), and
+
+- `plots/batch_effects.png`: Hedges' g with its CI for every feature; red = significant,
+  hollow = untestable with these animals (p_min > fdr).
+- `plots/batch_significant.png`: for each significant feature (or the 6 smallest p when none),
+  one dot per animal and band, bars at the batch means, lines joining the same mouse.
+
 ## Bouts for a set of recordings
 
 1. Double-click `run_bouts.bat` (or `julia --project=. scripts/bouts_from_jld.jl`)
@@ -159,7 +232,7 @@ Plots go to `<folder>/plots`:
   deviation.
 - `bout_dynamics.png`: the bout dynamics columns, one dot per bout and one column per
   recording (bar = median). Frequency on top, intensity below: spread SD, neighbour
-  correlation, trend per s, wave p (red dots = p ≤ `--wave-alpha`, default 0.05).
+  correlation, trend per s, wave p (red dots = p ≤ `wave_alpha`: the value in `files.csv` that the pipeline used for the trend column, default 0.05; set it with `PipelineParams(wave_alpha=…)`).
 - `<recording>_seq_pNN.png`: one row per bout (`--seq-rows`, default 6), showing syllable
   mean frequency and level against onset time. Each panel draws the recording median
   (dashed), the median of the bout's length band (dotted green), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
@@ -355,7 +428,7 @@ recording, including those outside annotated bouts):
 |---|---|---|
 | how much do the syllables vary? | `*_within_sd_*` | SD of the bout's syllable values |
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
-| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ 0.05); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
+| drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ `wave_alpha`, default 0.05, recorded in `files.csv`); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
 | is there a rhythm? | `*_wave_amp_*`, `*_wave_period_s`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
 
 Notes:

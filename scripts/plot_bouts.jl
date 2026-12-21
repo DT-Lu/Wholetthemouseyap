@@ -31,11 +31,14 @@
 #   bout_dynamics.png   the bout dynamics columns of bouts.csv, one dot per bout and one column
 #                       per recording (bar = median): frequency on top, intensity below;
 #                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
-#                       − alternating), trend per s, and wave p (dashed line = --wave-alpha).
+#                       − alternating), trend per s, and wave p (dashed line = wave_alpha).
 #   <rec>_seq_pNN.png   one row per bout: syllable mean frequency and level against onset time,
 #                       the recording median (dashed), the median of the bout's length band
 #                       (dotted green), the fitted trend, and the fitted wave
-#                       when its p ≤ --wave-alpha; the row title gives the bout's columns.
+#                       when its p ≤ wave_alpha; the row title gives the bout's columns.
+#                       wave_alpha is read from files.csv: the value the pipeline used for the
+#                       trend column (PipelineParams(wave_alpha=…), default 0.05), so the drawn
+#                       line and the trend column always agree.
 #                       Needs no audio.
 # Options
 #   --files=m01,m03   only recordings whose name contains one of these strings
@@ -43,7 +46,7 @@
 #   --row-s=4         seconds per row          --rows=5   rows per page
 #   --max-pages=3     optional page limit per recording (default 0 = all pages)
 #   --db-max=30       colour scale top, dB above noise floor
-#   --seq-rows=6      bouts per sequence page    --wave-alpha=0.05   draw waves with p ≤ this
+#   --seq-rows=6      bouts per sequence page
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random
@@ -51,12 +54,13 @@ using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random
 function parse_cli(args)
     pos = String[]
     o = Dict{Symbol,Any}(:files => nothing, :t0 => 0.0, :t1 => Inf, :row_s => 4.0, :rows => 5,
-                         :max_pages => 0, :db_max => 30.0, :seq_rows => 6,
-                         :wave_alpha => 0.05)
+                         :max_pages => 0, :db_max => 30.0, :seq_rows => 6)
     for a in args
         if startswith(a, "--")
             k, v = split(a[3:end], "="; limit=2)
             k = Symbol(replace(k, "-" => "_"))
+            k === :wave_alpha && error("--wave-alpha is gone: the plot uses the wave_alpha in files.csv, " *
+                                       "the value that set the trend column (PipelineParams(wave_alpha=…))")
             haskey(o, k) || error("unknown option --$k")
             o[k] = k === :files ? String.(split(v, ",")) :
                    k in (:rows, :max_pages, :seq_rows) ? parse(Int, v) : parse(Float64, v)
@@ -68,7 +72,6 @@ function parse_cli(args)
     o[:rows] > 0 || error("--rows must be positive")
     o[:max_pages] >= 0 || error("--max-pages must be nonnegative (0 = all pages)")
     o[:seq_rows] > 0 || error("--seq-rows must be positive")
-    0 <= o[:wave_alpha] <= 1 || error("--wave-alpha must be in [0, 1]")
     return pos, o
 end
 
@@ -90,6 +93,10 @@ readcsv(f) = (p = joinpath(resdir, f); filesize(p) == 0 ? [] : collect(CSV.File(
 syls, bouts, recs = readcsv("syllables.csv"), readcsv("bouts.csv"), readcsv("files.csv")
 o[:files] === nothing || filter!(r -> any(p -> occursin(p, r.file), o[:files]), recs)
 isempty(recs) && error("no recordings to plot")
+# the wave significance level the pipeline used for the trend column (older folders: 0.05)
+alphas = unique(Float64(r.wave_alpha) for r in recs if hasproperty(r, :wave_alpha) && r.wave_alpha !== missing)
+length(alphas) > 1 && error("files.csv mixes wave_alpha values $(alphas): rerun the pipeline")
+o[:wave_alpha] = isempty(alphas) ? 0.05 : only(alphas)
 num(v) = v === missing ? NaN : Float64(v)
 # Older result folders have no file_index. Refuse ambiguous legacy names.
 indexed = all(r -> hasproperty(r, :file_index), vcat(recs, syls, bouts))

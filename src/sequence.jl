@@ -29,7 +29,8 @@ of the values (same times) whose best R² is at least as high, so it accounts fo
 `trend_per_t` is the slope of a plain straight line, unless the wave is significant
 (`wave_p ≤ wave_alpha`): then it is the slope of the line fitted together with the wave, so an
 unfinished last cycle is not counted as drift. A wave that is only noise does not change the
-trend. `plot_bouts.jl` draws the same line (its `--wave-alpha` should match).
+trend. Set it with `PipelineParams(wave_alpha=…)`: it is written to `files.csv`, and
+`plot_bouts.jl` draws waves with that same value.
 
 Returns `(n_valid, within_sd, neighbour_corr, trend_per_t, wave_amplitude, wave_period,
 wave_r2, wave_p)`; unavailable statistics are NaN. A straight or flat sequence has
@@ -99,14 +100,15 @@ function sequence_features(v::AbstractVector; t=0:length(v)-1, positive::Bool=tr
 end
 
 """
-    _dynamics_columns(v, onsets; prefix, unit, positive=true)
+    _dynamics_columns(v, onsets; prefix, unit, positive=true, wave_alpha=0.05)
 
 Bout columns `<prefix>_within_sd_<unit>`, `<prefix>_neighbour_corr`,
 `<prefix>_trend_<unit>_per_s`, `<prefix>_wave_amp_<unit>`, `<prefix>_wave_period_s`,
-`<prefix>_wave_r2`, `<prefix>_wave_p` from `sequence_features(v; t=onsets)`.
+`<prefix>_wave_r2`, `<prefix>_wave_p` from `sequence_features(v; t=onsets, wave_alpha)`.
 """
-function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractString, positive::Bool=true)
-    s = sequence_features(Float64[x for x in v]; t=Float64[x for x in onsets], positive)
+function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractString, positive::Bool=true,
+                           wave_alpha::Real=0.05)
+    s = sequence_features(Float64[x for x in v]; t=Float64[x for x in onsets], positive, wave_alpha)
     P, U = prefix, unit
     names = Symbol.(("$(P)_within_sd_$U", "$(P)_neighbour_corr", "$(P)_trend_$(U)_per_s",
                      "$(P)_wave_amp_$U", "$(P)_wave_period_s", "$(P)_wave_r2", "$(P)_wave_p"))
