@@ -59,23 +59,51 @@ The same rules apply to the comparison and to the bout script below; both write
 The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `files.csv`,
 `compare.csv` are saved in a folder next to A: `compare_<A>_vs_<B>`.
 
-**Bouts are compared with bouts of similar length.** Most bout features change with the
-number of syllables. A longer bout shows more spread, has steadier correlations, and only
-long bouts can show a wave at all. If B simply sang longer bouts, a whole-bout comparison
-would report a difference that is only bout length. So `compare_files` sorts bouts into
-syllable-count bands (1–3, 4–7, 8–15, 16–31, 32–63, 64+) and compares A with B within each
-band. Bands where only one recording has bouts are skipped. The band differences are
-averaged, weighted by n_A·n_B/(n_A+n_B), and the CI is a bootstrap within bands.
+**Syllables and bouts are compared within bouts of similar length.** Most features change
+with bout length. A longer bout shows more spread and steadier correlations, and only long
+bouts can show a wave at all. Syllables change too: when the frequency drifts up through a
+bout, long bouts reach higher frequencies. If B simply sang longer bouts, a plain comparison
+would report a difference that is only bout length.
 
-These rows are marked `≈` in the printout and `matched = "n_syllables bands"` in
-`compare.csv`. Their `n_A` / `n_B` count only the bouts in shared bands, so a small n means
-the two recordings barely overlap in bout length. The per-band numbers are in
-`compare_by_length.csv`.
+What is compared, step by step:
 
-`n_syllables` and `duration_s` *are* the length, so they are still compared over all bouts.
-Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
-duration in seconds; `length_bins=nothing` turns matching off. `bout_length.png` (see
-below) shows each feature against bout length, with the bands drawn in.
+1. Every bout gets a length band from its syllable count: 1–3, 4–7, 8–15, 16–31, 32–63, 64+.
+   Every syllable gets the band of the bout it belongs to.
+2. Bands where only one recording has bouts are skipped, with all their bouts and syllables.
+   Syllables outside every annotated bout (bout = 0) have no band and are left out.
+3. Within each band that remains:
+   - for a **bout feature**, A's bout values are compared with B's (one value per bout);
+   - for a **syllable feature**, the syllables of A's bouts in the band are compared with the
+     syllables of B's bouts in the band.
+
+   Each band gives median(B) − median(A) and Cliff's δ.
+4. The band results are averaged with weight bt_A·bt_B/(bt_A+bt_B), where bt counts the
+   *bouts* each side has in the band. A band where both sides have many bouts counts more.
+   `median_a` / `median_b` are the same weighted averages of the band medians, so
+   B − A = `median_b − median_a`.
+5. The 95 % CI is a bootstrap that resamples within each band. For syllable features it
+   resamples whole **bouts**, because syllables of one bout are alike and are not independent
+   samples.
+
+So a matched row answers: *"In bouts of the same length, do B's bouts (or syllables) differ
+from A's?"* It does not answer *"do B's bouts differ overall?"*: that includes the fact that B
+makes longer bouts, which `n_syllables` and `duration_s` (compared over all bouts) report on
+their own.
+
+In the printout these rows are marked `≈`; in `compare.csv` they have
+`matched = "n_syllables bands"`. `n_A` / `n_B` count the values used, and `bt_A` / `bt_B`
+(`bouts_a` / `bouts_b`) count the bouts they come from. **Small bt means the recordings barely
+overlap in bout length, and the bootstrap CI is then too narrow to trust.** The per-band
+numbers are in `compare_by_length.csv`, and `bout_length.png` (below) shows which bands are
+shared.
+
+Two cautions:
+
+- Deviation columns (`f_abs_dev_pct`, `level_abs_dev_db`) are measured from each
+  recording's *own* median over all its syllables. That reference itself depends on how many
+  long bouts the recording has, so these columns can still differ after matching.
+- Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
+  duration in seconds; `length_bins=nothing` turns matching off.
 
 ## Bouts for a set of recordings
 
@@ -212,6 +240,82 @@ Run `julia --project=. test/runtests.jl` after instantiating the project.
 Plot titles containing non-Latin characters require a font supported by Makie
 with those glyphs; Unicode file paths do not require such a font.
 
+## How to read each feature
+
+Signs and sizes, what drives each value, and when not to trust it. The frequency and
+intensity deviation and dynamics columns (`f_*`, `level_*`) have their own table in the next
+section.
+
+### Syllables (`syllables.csv`): one row per syllable
+
+The **ridge** is the peak frequency of every spectrogram frame (1.7 ms) where the call is at
+least 8 dB above the noise floor. Most features are computed from the ridge, so first check that
+there is enough of it:
+
+| column | unit | how to read it | caution |
+|---|---|---|---|
+| `n_valid_frames` | frames | length of the usable ridge | below 5, every spectral feature is NaN; at 5–10, read them as rough |
+| `duration_ms` | ms | onset to offset of the syllable box (detected or annotated) | annotated boxes include the margins the annotator drew |
+| `snr_db` | dB | median ridge level above the recording's noise floor; also used as the syllable's **level** | depends on microphone gain and the mouse's distance: compare within a recording, or use `level_*` deviations |
+
+**Contour shape.** The ridge is fitted with three Legendre terms over the syllable's
+normalised time. This describes the contour as a level, a tilt and a bend:
+
+| column | unit | how to read it | caution |
+|---|---|---|---|
+| `center_khz` (= `c0_khz`) | kHz | the contour's middle level: *where* in frequency the syllable sits | ≈ `f_mean_khz`. When frequency drifts through bouts, it depends on bout length: compare length-matched |
+| `sweep_khz` (= 2·`c1_khz`) | kHz | change from start to end of the fitted line: **+** upward, **−** downward, ≈ 0 flat | a ∩ or U shape with equal ends has sweep ≈ 0; look at `arch_khz` too |
+| `slope_khz_per_s` | kHz/s | `sweep_khz` / contour duration: how *fast* it sweeps | the same sweep in a shorter syllable gives a steeper slope; compare it across different durations |
+| `arch_khz` (= −1.5·`c2_khz`) | kHz | the bend: **+** ∩ (peak in the middle), **−** U (dip in the middle), ≈ 0 straight | a bend smaller than `fit_rmse_khz` is not a reliable shape |
+| `fit_rmse_khz` | kHz | how far the ridge strays from that 3-term curve | large compared with \|`sweep_khz`\| and \|`arch_khz`\| = complex contour (steps, trills, several sweeps), which those numbers simplify |
+| `n_jumps` | count | frame-to-frame frequency jumps > 8 kHz: frequency *steps* | > 0 means `f_min_khz`, `f_max_khz` and `bandwidth_khz` span the jump, not a sweep |
+| `f_mean_khz`, `f_min_khz`, `f_max_khz` | kHz | mean, lowest and highest ridge frequency | `f_min` / `f_max` come from single frames, so one bad frame moves them |
+| `bandwidth_khz` | kHz | `f_max_khz` − `f_min_khz`: the frequency range covered | ≫ \|`sweep_khz`\| (for example 40 vs 8 kHz) means a jump or a stray frame, not a wide sweep: check `n_jumps` |
+
+**Voice quality: how clean the call is**, independent of its shape. Jitter and shimmer are
+measured between neighbouring frames, not cycles: a 70 kHz call has too few samples per cycle.
+
+| column | unit | how to read it | caution |
+|---|---|---|---|
+| `jitter_rap_pct` | % of mean frequency | frame-to-frame **frequency** wobble, after removing the local sweep (3-point form): higher = rougher, less stable pitch | rises with lower SNR (estimator noise): compare at similar `snr_db`, or keep `snr_db` as a covariate |
+| `shimmer_apq3_pct` | % of mean amplitude | the same for **amplitude** wobble | the same SNR caution; moving relative to the microphone does not affect it at this timescale |
+| `shimmer_local_db` | dB | mean \|level change\| between neighbouring frames | the same as shimmer, in dB |
+| `hnr_db` | dB, capped at 40 | energy on the ridge (+ 2nd harmonic) vs the rest of the call band, after subtracting the background: high = clean whistle, low = noisy / broadband call | measures the *call*, not the recording's SNR; values at the cap mean "as clean as can be measured" |
+| `harmonic_ratio_db` | dB | energy at 2f relative to f: near 0 = strong harmonic; very negative (−100 or lower) = no harmonic at all | NaN when 2f is above the 150 kHz analysis band (calls above ~75 kHz) or above Nyquist, so it covers only the lower calls |
+| `ridge_spread_khz` | kHz | width of the energy around the ridge: wider = more broadband | can grow with sweep speed (the ridge moves within a frame) |
+| `flatness` | 0–1 | Wiener entropy of the call band: 0 = pure tone, 1 = white noise | tonal USVs sit near 0 (≈ 10⁻⁵ for clean synthetic tones); compare orders of magnitude |
+
+`f_dev_from_rec_khz`, `f_abs_dev_pct`, `level_dev_from_rec_db` and `level_abs_dev_db`: see the
+next section.
+
+### Bouts (`bouts.csv`): one row per bout
+
+| column | unit | how to read it | caution |
+|---|---|---|---|
+| `n_syllables` | count | syllables in the bout | with annotated bouts it can be 0 (an empty box) |
+| `duration_s` | s | first onset to last offset, or the annotated box | |
+| `syllable_rate_hz` | 1/s | `n_syllables` / `duration_s`: how densely it calls | higher in short bouts: n syllables span only n − 1 gaps. The same holds for `duty_cycle`. Compare length-matched |
+| `mean_syll_dur_ms` | ms | mean syllable duration in the bout | |
+| `mean_isi_ms` | ms | mean **silent gap** between syllables (offset → next onset) | negative when boxes overlap |
+| `cv_isi` | – | SD / mean of those gaps: ≈ 0 metronomic, ~1 irregular | NaN with fewer than 3 syllables; noisy with few gaps |
+| `duty_cycle` | 0–1 | fraction of the bout that is sound | ≈ 1 = continuous calling, low = sparse calls with long pauses |
+| `ibi_before_s`, `ibi_after_s` | s | silence before / after the bout | NaN for a recording's first / last bout |
+
+Bout frequency and intensity columns (`f_*`, `level_*`): see the next section. Spread,
+neighbour correlation and waves need enough syllables (8 neighbouring pairs, 12 syllables), so
+they are NaN in short bouts. That is one reason comparisons are length-matched.
+
+### Comparison (`compare.csv`)
+
+| column | how to read it |
+|---|---|
+| `diff` | B − A of the medians (length-matched: of the band medians, weighted). The sign is the direction: **+** B higher |
+| `ci_lo`, `ci_hi` | 95 % bootstrap interval of `diff`; it excludes 0 = a clear difference *between these two recordings* (not between animals) |
+| `cliffs_delta` | P(B > A) − P(B < A), from −1 to +1: overlap of the distributions, regardless of units. ≈ 0.15 small, 0.33 medium, ≥ 0.47 large (conventional bounds) |
+| `n_a`, `n_b` | values used: syllables or bouts |
+| `bouts_a`, `bouts_b` | bouts those values come from: the honest sample size for matched rows |
+| `matched` | `n_syllables bands` = compared within bouts of similar length (see "Comparing two recordings"); empty = all values |
+
 ## Frequency and intensity: what each column answers
 
 Two per-syllable values are analysed the same way:
@@ -248,6 +352,6 @@ Notes:
 - A slow level trend can be the mouse moving relative to the microphone, not a vocal change.
 - Within-syllable (frame-to-frame) variability is a different scale: `jitter_rap_pct`
   (frequency) and `shimmer_apq3_pct` (intensity).
-- `compare_files` compares at bout level (length-matched) `*_within_sd_*`, `*_neighbour_corr` and the trends,
+- `compare_files` compares (within length-matched bouts) at bout level `*_within_sd_*`, `*_neighbour_corr` and the trends,
   `f_abs_dev_pct` and `level_abs_dev_db` at syllable level, and `f_dev_mad_khz` and
   `level_dev_mad_db` at recording level.

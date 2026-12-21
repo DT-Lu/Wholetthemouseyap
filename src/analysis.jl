@@ -197,45 +197,61 @@ function length_bin_label(k::Int, edges; integer::Bool=true)
 end
 
 """
-    length_matched_difference(va, la, vb, lb; edges=BOUT_LENGTH_BINS, rng, nboot=5000)
+    length_matched_difference(va, la, vb, lb; edges=BOUT_LENGTH_BINS, ca=nothing, cb=nothing,
+                              rng, nboot=5000)
 
-B − A for bouts of similar length. `va`, `vb` are a bout feature and `la`, `lb` the bout lengths.
-In every length band holding bouts of **both** sides, it takes median(B) − median(A) and
-Cliff's delta. The bands are averaged with weight `n_A·n_B / (n_A + n_B)`, the precision of
-a difference. Bands with only one side's bouts are left out, so their bouts do not count.
-`median_a` / `median_b` are the same weighted averages of the band medians, so
+B − A between bouts of similar length. `va`, `vb` are values, and `la`, `lb` the length of the bout
+each value belongs to. Values are put in length bands (`edges`). In every band holding values of
+**both** sides, it takes median(B) − median(A) and Cliff's delta. Bands with only one side's
+values are left out. The bands are averaged with weight `n_A·n_B / (n_A + n_B)`, the precision of a
+difference. `median_a` / `median_b` are the same weighted averages of the band medians, so
 `diff = median_b − median_a`. The CI is a bootstrap within bands.
-Returns `(median_a, median_b, diff, ci_lo, ci_hi, cliffs_delta, n_a, n_b, bands)`, where
-`bands` holds one `(band, n_a, n_b, median_a, median_b, diff, cliffs_delta, weight)` per band
+
+Bout features: one value per bout, `ca = cb = nothing`.
+Syllable features: one value per syllable, with `ca` / `cb` = the bout id of each syllable.
+Syllables of one bout are not independent, so the bootstrap then resamples whole **bouts**
+within each band, and the band weights count bouts, not syllables.
+
+Returns `(median_a, median_b, diff, ci_lo, ci_hi, cliffs_delta, n_a, n_b, bouts_a, bouts_b, bands)`:
+`n` counts values in shared bands, `bouts` the bouts they come from. `bands` holds one
+`(band, n_a, n_b, bouts_a, bouts_b, median_a, median_b, diff, cliffs_delta, weight)` per band
 used. Without a shared band everything is NaN.
 """
 function length_matched_difference(va::AbstractVector{<:Real}, la::AbstractVector{<:Real},
                                    vb::AbstractVector{<:Real}, lb::AbstractVector{<:Real};
-                                   edges=BOUT_LENGTH_BINS, rng=Xoshiro(1), nboot::Int=5000,
-                                   integer::Bool=true)
+                                   edges=BOUT_LENGTH_BINS, ca=nothing, cb=nothing,
+                                   rng=Xoshiro(1), nboot::Int=5000, integer::Bool=true)
+    (ca === nothing) == (cb === nothing) || throw(ArgumentError("give bout ids for both sides or neither"))
+    ca = ca === nothing ? collect(eachindex(va)) : ca      # no ids: every value is its own bout
+    cb = cb === nothing ? collect(eachindex(vb)) : cb
     ka, kb = length_bin.(la, Ref(edges)), length_bin.(lb, Ref(edges))
+    # per side and band: the values grouped by bout
+    groups(v, c, k, band) = (i = findall(==(band), k);
+                             [Float64.(v[i[c[i] .== g]]) for g in unique(c[i])])
     bands = NamedTuple[]
-    A, B, W = Vector{Float64}[], Vector{Float64}[], Float64[]
+    A, B, W = Vector{Vector{Float64}}[], Vector{Vector{Float64}}[], Float64[]
     for k in 1:length(edges)
-        a, b = Float64.(va[ka .== k]), Float64.(vb[kb .== k])
-        (isempty(a) || isempty(b)) && continue
-        w = length(a) * length(b) / (length(a) + length(b))
-        push!(A, a); push!(B, b); push!(W, w)
+        ga, gb = groups(va, ca, ka, k), groups(vb, cb, kb, k)
+        (isempty(ga) || isempty(gb)) && continue
+        a, b = reduce(vcat, ga), reduce(vcat, gb)
+        w = length(ga) * length(gb) / (length(ga) + length(gb))
+        push!(A, ga); push!(B, gb); push!(W, w)
         push!(bands, (band=length_bin_label(k, edges; integer), n_a=length(a), n_b=length(b),
-                      median_a=median(a), median_b=median(b), diff=median(b) - median(a),
-                      cliffs_delta=cliffs_delta(a, b), weight=w))
+                      bouts_a=length(ga), bouts_b=length(gb), median_a=median(a), median_b=median(b),
+                      diff=median(b) - median(a), cliffs_delta=cliffs_delta(a, b), weight=w))
     end
     if isempty(W)
         return (median_a=NaN, median_b=NaN, diff=NaN, ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN,
-                n_a=0, n_b=0, bands=bands)
+                n_a=0, n_b=0, bouts_a=0, bouts_b=0, bands=bands)
     end
     wsum(f) = sum(W .* f) / sum(W)
-    ma, mb = wsum(median.(A)), wsum(median.(B))
-    boots = [wsum([median(rand(rng, b, length(b))) - median(rand(rng, a, length(a))) for (a, b) in zip(A, B)])
-             for _ in 1:nboot]
+    ma, mb = wsum([bd.median_a for bd in bands]), wsum([bd.median_b for bd in bands])
+    resample(g) = median(reduce(vcat, g[rand(rng, 1:length(g), length(g))]))
+    boots = [wsum([resample(gb) - resample(ga) for (ga, gb) in zip(A, B)]) for _ in 1:nboot]
     return (median_a=ma, median_b=mb, diff=mb - ma, ci_lo=quantile(boots, 0.025),
             ci_hi=quantile(boots, 0.975), cliffs_delta=wsum([bd.cliffs_delta for bd in bands]),
-            n_a=sum(length, A), n_b=sum(length, B), bands=bands)
+            n_a=sum(bd.n_a for bd in bands), n_b=sum(bd.n_b for bd in bands),
+            bouts_a=sum(length, A), bouts_b=sum(length, B), bands=bands)
 end
 
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
@@ -261,13 +277,16 @@ the medians of A and B, the signed difference `diff = median(B) − median(A)`, 
 bootstrap CI (resampling syllables / bouts within each file), Cliff's delta and the counts.
 Call rate (syllables per minute) and the bout count are added as single-value rows.
 
-Bout features are compared between **bouts of similar length** only: bouts are put in
-bands of `length_by` (`:n_syllables`, or `:duration_s` with `length_bins` in seconds) and
-`length_matched_difference` combines the bands that both recordings have. Those rows have
-`matched = "<length_by> bands"`, and their `n_a` / `n_b` count only the bouts in shared bands.
+Bout and syllable features are compared within **bouts of similar length** only. Bouts are put
+in bands of `length_by` (`:n_syllables`, or `:duration_s` with `length_bins` in seconds), and a
+syllable goes into the band of the bout it belongs to. `length_matched_difference` combines the
+bands that both recordings have. For syllables, its bootstrap resamples whole bouts.
+Syllables outside every annotated bout (bout = 0) have no bout length and are left out of
+matched rows. Matched rows have `matched = "<length_by> bands"`. Their `n_a` / `n_b` count the
+values in shared bands, and `bouts_a` / `bouts_b` count the bouts those values come from.
 The length columns themselves (`LENGTH_FEATURES`) are compared over all bouts. Pass
-`length_bins=nothing` to compare all bouts for every feature, as before. The per-band
-numbers are written to `compare_by_length.csv`.
+`length_bins=nothing` to compare everything unmatched, as before. The per-band numbers are
+written to `compare_by_length.csv`.
 
 With one file per side, the CI describes these two recordings only: syllables of one
 mouse in one session are not independent samples of that mouse, so it is not evidence about
@@ -293,33 +312,47 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     table = NamedTuple[]
     by_length = NamedTuple[]
     matched_label = "$(length_by) bands"
+    # length of every bout, to place each syllable in the band of the bout it belongs to
+    boutlen = Dict((b.mouse_id, b.bout) => Float64(getproperty(b, length_by)) for b in bts)
+    nbouts(rs) = level_of(rs) == "syllable" ? length(unique(r.bout for r in rs if r.bout != 0)) : length(rs)
+    level_of(rs) = isempty(rs) ? "" : hasproperty(first(rs), :syllable) ? "syllable" : "bout"
     function addrow(level, rows, f)
         hasf(r) = haskey(r, f) && getproperty(r, f) isa Real && !isnan(getproperty(r, f))
         sel(m) = [r for r in rows if r.mouse_id == m && hasf(r)]
         ra_, rb_ = sel(1), sel(2)
+        match = length_bins !== nothing && !(level == "bout" && f in LENGTH_FEATURES)
+        if match && level == "syllable"
+            # only syllables inside a bout have a bout length
+            inbout(r) = r.bout != 0 && haskey(boutlen, (r.mouse_id, r.bout))
+            ra_, rb_ = filter(inbout, ra_), filter(inbout, rb_)
+        end
         va = Float64[getproperty(r, f) for r in ra_]
         vb = Float64[getproperty(r, f) for r in rb_]
-        if level == "bout" && length_bins !== nothing && !(f in LENGTH_FEATURES)
-            len(rs) = Float64[getproperty(r, length_by) for r in rs]
-            m = length_matched_difference(va, len(ra_), vb, len(rb_); edges=length_bins, rng, nboot,
-                                          integer=length_by === :n_syllables)
+        if match
+            len(rs) = Float64[level == "bout" ? getproperty(r, length_by) : boutlen[(r.mouse_id, r.bout)] for r in rs]
+            ids(rs) = level == "bout" ? nothing : [r.bout for r in rs]
+            m = length_matched_difference(va, len(ra_), vb, len(rb_); edges=length_bins, ca=ids(ra_),
+                                          cb=ids(rb_), rng, nboot, integer=length_by === :n_syllables)
             push!(table, (level=level, feature=String(f), matched=matched_label, median_a=m.median_a,
                           median_b=m.median_b, diff=m.diff, ci_lo=m.ci_lo, ci_hi=m.ci_hi,
-                          cliffs_delta=m.cliffs_delta, n_a=m.n_a, n_b=m.n_b))
-            foreach(bd -> push!(by_length, merge((feature=String(f), length_by=String(length_by)), bd)), m.bands)
+                          cliffs_delta=m.cliffs_delta, n_a=m.n_a, n_b=m.n_b, bouts_a=m.bouts_a,
+                          bouts_b=m.bouts_b))
+            foreach(bd -> push!(by_length, merge((level=level, feature=String(f), length_by=String(length_by)), bd)),
+                    m.bands)
             return
         end
         if isempty(va) || isempty(vb)
             push!(table, (level=level, feature=String(f), matched="", median_a=isempty(va) ? NaN : median(va),
                           median_b=isempty(vb) ? NaN : median(vb), diff=NaN, ci_lo=NaN, ci_hi=NaN,
-                          cliffs_delta=NaN, n_a=length(va), n_b=length(vb)))
+                          cliffs_delta=NaN, n_a=length(va), n_b=length(vb), bouts_a=nbouts(ra_),
+                          bouts_b=nbouts(rb_)))
             return
         end
         boots = [median(rand(rng, vb, length(vb))) - median(rand(rng, va, length(va))) for _ in 1:nboot]
         push!(table, (level=level, feature=String(f), matched="", median_a=median(va), median_b=median(vb),
                       diff=median(vb) - median(va), ci_lo=quantile(boots, 0.025),
                       ci_hi=quantile(boots, 0.975), cliffs_delta=cliffs_delta(va, vb),
-                      n_a=length(va), n_b=length(vb)))
+                      n_a=length(va), n_b=length(vb), bouts_a=nbouts(ra_), bouts_b=nbouts(rb_)))
     end
     ra, rb = results
     nb(r) = count(b -> b.mouse_id == r.meta.mouse_id, bts)
@@ -333,7 +366,8 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                            ("f_dev_mad_khz", frec(ra).f_dev_mad_khz, frec(rb).f_dev_mad_khz),
                            ("level_dev_mad_db", lrec(ra).level_dev_mad_db, lrec(rb).level_dev_mad_db))
         push!(table, (level="recording", feature=name, matched="", median_a=Float64(fa), median_b=Float64(fb),
-                      diff=Float64(fb - fa), ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1))
+                      diff=Float64(fb - fa), ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1,
+                      bouts_a=nb(ra), bouts_b=nb(rb)))
     end
     foreach(f -> addrow("syllable", syl, f), features)
     foreach(f -> addrow("bout", bts, f), bout_features)

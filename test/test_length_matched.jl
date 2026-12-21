@@ -30,3 +30,19 @@ end
     m3 = length_matched_difference([1.0, 2.0], [2.0, 3.0], [1.0], [50.0]; nboot=10)
     @test isnan(m3.diff) && m3.n_a == 0 && isempty(m3.bands)
 end
+
+@testset "syllables within length-matched bouts" begin
+    rng = Xoshiro(9)
+    # 20 bouts of 10 syllables per side; each bout has its own offset (syllables of one bout
+    # are alike), so the bout, not the syllable, is the unit of resampling
+    mk(shift) = (ids = repeat(1:20, inner=10); off = randn(rng, 20);
+                 (v = shift .+ off[ids] .+ 0.1randn(rng, 200), l = fill(10.0, 200), ids = ids))
+    A, B = mk(0.0), mk(0.0)
+    syl = length_matched_difference(A.v, A.l, B.v, B.l; ca=A.ids, cb=B.ids, rng=Xoshiro(1), nboot=800)
+    naive = length_matched_difference(A.v, A.l, B.v, B.l; rng=Xoshiro(1), nboot=800)
+    @test syl.diff ≈ naive.diff                       # same point estimate
+    @test syl.n_a == 200 && syl.bouts_a == 20 && naive.bouts_a == 200
+    @test (syl.ci_hi - syl.ci_lo) > 2 * (naive.ci_hi - naive.ci_lo)   # honest (wider) CI
+    @test only(syl.bands).weight ≈ 20 * 20 / 40       # weights count bouts
+    @test_throws ArgumentError length_matched_difference(A.v, A.l, B.v, B.l; ca=A.ids)
+end
