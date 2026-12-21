@@ -167,9 +167,27 @@ function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN
                      syllables_per_min=60length(r.events) / m.recording_s,
                      bouts_per_min=60nb / m.recording_s,
                      bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN,
-                     wave_alpha=Float64(wave_alpha)), fr, lr))
+                     wave_alpha=Float64(wave_alpha)), fr, lr, _wave_share(bts, fi)))
     end
     return rows
+end
+
+"""
+Share of a recording's bouts with a significant wave: `f_wave_bouts_pct`, `f_wave_tested_bouts`
+(and `level_…`). Only bouts long enough to test count (`*_is_wave` not NaN). Pooled over bout
+lengths: longer bouts give the test more power, so compare it between recordings within length
+bands (`compare_files`' `*_is_wave` rows). Pure noise gives about `wave_alpha` × 100 %.
+"""
+function _wave_share(bts, fi)
+    out = (;)
+    for p in ("f", "level")
+        c = Symbol(p, "_is_wave")
+        v = [Float64(getproperty(b, c)) for b in bts if b.file_index == fi && hasproperty(b, c) &&
+             getproperty(b, c) isa Real && isfinite(getproperty(b, c))]
+        out = merge(out, NamedTuple{(Symbol(p, "_wave_bouts_pct"), Symbol(p, "_wave_tested_bouts"))}(
+                    (isempty(v) ? NaN : 100 * mean(v), length(v))))
+    end
+    return out
 end
 
 const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope_khz_per_s, :arch_khz,
@@ -178,8 +196,10 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope
     :level_abs_dev_db)
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
     :cv_isi, :duty_cycle, :ibi_before_s,
-    :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s,
-    :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s)
+    :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s, :f_is_wave, :f_wave_hz,
+    :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s, :level_is_wave, :level_wave_hz)
+"""Bout columns that are 0/1: compared as the % of bouts with 1 (mean × 100), not by medians."""
+const PROPORTION_FEATURES = (:f_is_wave, :level_is_wave)
 
 """
 Default bout-length bands for comparing bouts (in syllables): [1, 4), [4, 8), [8, 16), [16, 32),
@@ -214,6 +234,8 @@ difference. `median_a` / `median_b` are the same weighted averages of the band m
 `diff = median_b − median_a`. The CI is a bootstrap within bands.
 
 Bout features: one value per bout, `ca = cb = nothing`.
+0/1 values (`percent=true`, e.g. `f_is_wave`): the per-band "median" is the % of ones
+(100 × mean), so `diff` is in percentage points and Cliff's delta = share_B − share_A.
 Syllable features: one value per syllable, with `ca` / `cb` = the bout id of each syllable.
 Syllables of one bout are not independent, so the bootstrap then resamples whole **bouts**
 within each band, and the band weights count bouts, not syllables.
@@ -226,7 +248,9 @@ used. Without a shared band everything is NaN.
 function length_matched_difference(va::AbstractVector{<:Real}, la::AbstractVector{<:Real},
                                    vb::AbstractVector{<:Real}, lb::AbstractVector{<:Real};
                                    edges=BOUT_LENGTH_BINS, ca=nothing, cb=nothing,
-                                   rng=Xoshiro(1), nboot::Int=5000, integer::Bool=true)
+                                   rng=Xoshiro(1), nboot::Int=5000, integer::Bool=true,
+                                   percent::Bool=false)
+    cen(x) = percent ? 100 * mean(x) : median(x)
     (ca === nothing) == (cb === nothing) || throw(ArgumentError("give bout ids for both sides or neither"))
     ca = ca === nothing ? collect(eachindex(va)) : ca      # no ids: every value is its own bout
     cb = cb === nothing ? collect(eachindex(vb)) : cb
@@ -243,8 +267,8 @@ function length_matched_difference(va::AbstractVector{<:Real}, la::AbstractVecto
         w = length(ga) * length(gb) / (length(ga) + length(gb))
         push!(A, ga); push!(B, gb); push!(W, w)
         push!(bands, (band=length_bin_label(k, edges; integer), n_a=length(a), n_b=length(b),
-                      bouts_a=length(ga), bouts_b=length(gb), median_a=median(a), median_b=median(b),
-                      diff=median(b) - median(a), cliffs_delta=cliffs_delta(a, b), weight=w))
+                      bouts_a=length(ga), bouts_b=length(gb), median_a=cen(a), median_b=cen(b),
+                      diff=cen(b) - cen(a), cliffs_delta=cliffs_delta(a, b), weight=w))
     end
     if isempty(W)
         return (median_a=NaN, median_b=NaN, diff=NaN, ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN,
@@ -252,7 +276,7 @@ function length_matched_difference(va::AbstractVector{<:Real}, la::AbstractVecto
     end
     wsum(f) = sum(W .* f) / sum(W)
     ma, mb = wsum([bd.median_a for bd in bands]), wsum([bd.median_b for bd in bands])
-    resample(g) = median(reduce(vcat, g[rand(rng, 1:length(g), length(g))]))
+    resample(g) = cen(reduce(vcat, g[rand(rng, 1:length(g), length(g))]))
     boots = [wsum([resample(gb) - resample(ga) for (ga, gb) in zip(A, B)]) for _ in 1:nboot]
     return (median_a=ma, median_b=mb, diff=mb - ma, ci_lo=quantile(boots, 0.025),
             ci_hi=quantile(boots, 0.975), cliffs_delta=wsum([bd.cliffs_delta for bd in bands]),
@@ -387,7 +411,8 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
             len(rs) = Float64[level == "bout" ? getproperty(r, length_by) : boutlen[(r.mouse_id, r.bout)] for r in rs]
             ids(rs) = level == "bout" ? nothing : [r.bout for r in rs]
             m = length_matched_difference(va, len(ra_), vb, len(rb_); edges=length_bins, ca=ids(ra_),
-                                          cb=ids(rb_), rng, nboot, integer=length_by === :n_syllables)
+                                          cb=ids(rb_), rng, nboot, integer=length_by === :n_syllables,
+                                          percent=f in PROPORTION_FEATURES)
             push!(table, (level=level, feature=String(f), matched=matched_label, median_a=m.median_a,
                           median_b=m.median_b, diff=m.diff, ci_lo=m.ci_lo, ci_hi=m.ci_hi,
                           cliffs_delta=m.cliffs_delta, n_a=m.n_a, n_b=m.n_b, bouts_a=m.bouts_a,
@@ -397,15 +422,17 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
             return
         end
         if isempty(va) || isempty(vb)
-            push!(table, (level=level, feature=String(f), matched="", median_a=isempty(va) ? NaN : median(va),
-                          median_b=isempty(vb) ? NaN : median(vb), diff=NaN, ci_lo=NaN, ci_hi=NaN,
+            push!(table, (level=level, feature=String(f), matched="",
+                          median_a=isempty(va) ? NaN : f in PROPORTION_FEATURES ? 100mean(va) : median(va),
+                          median_b=isempty(vb) ? NaN : f in PROPORTION_FEATURES ? 100mean(vb) : median(vb), diff=NaN, ci_lo=NaN, ci_hi=NaN,
                           cliffs_delta=NaN, n_a=length(va), n_b=length(vb), bouts_a=nbouts(ra_),
                           bouts_b=nbouts(rb_)))
             return
         end
-        boots = [median(rand(rng, vb, length(vb))) - median(rand(rng, va, length(va))) for _ in 1:nboot]
-        push!(table, (level=level, feature=String(f), matched="", median_a=median(va), median_b=median(vb),
-                      diff=median(vb) - median(va), ci_lo=quantile(boots, 0.025),
+        cen(x) = f in PROPORTION_FEATURES ? 100 * mean(x) : median(x)
+        boots = [cen(rand(rng, vb, length(vb))) - cen(rand(rng, va, length(va))) for _ in 1:nboot]
+        push!(table, (level=level, feature=String(f), matched="", median_a=cen(va), median_b=cen(vb),
+                      diff=cen(vb) - cen(va), ci_lo=quantile(boots, 0.025),
                       ci_hi=quantile(boots, 0.975), cliffs_delta=cliffs_delta(va, vb),
                       n_a=length(va), n_b=length(vb), bouts_a=nbouts(ra_), bouts_b=nbouts(rb_)))
     end

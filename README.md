@@ -232,11 +232,12 @@ Plots go to `<folder>/plots`:
   deviation.
 - `bout_dynamics.png`: the bout dynamics columns, one dot per bout and one column per
   recording (bar = median). Frequency on top, intensity below: spread SD, neighbour
-  correlation, trend per s, wave p (red dots = p ≤ `wave_alpha`: the value in `files.csv` that the pipeline used for the trend column, default 0.05; set it with `PipelineParams(wave_alpha=…)`).
+  correlation, trend per s, wave p (red dots = p ≤ `wave_alpha`: the value in `files.csv` that the pipeline used for the trend column, default 0.05; set it with `PipelineParams(wave_alpha=…)`; above each column: % of the tested bouts that are sinusoidal, k/n), and the wave rate (cycles/s) of the significant waves.
 - `<recording>_seq_pNN.png`: one row per bout (`--seq-rows`, default 6), showing syllable
   mean frequency and level against onset time. Each panel draws the recording median
   (dashed), the median of the bout's length band (dotted green), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
-  bout's column values are in the panel title. Use these pages to check what a number
+  bout's column values are in the panel title. The y axis is the same for every bout of a
+  recording (one range per measure, over all its pages), so bouts compare by eye. Use these pages to check what a number
   means before you trust it. No audio needed.
 
 By default, **the entire recording** is plotted, in 20-second pages (5 rows × 4 s).
@@ -397,7 +398,7 @@ they are NaN in short bouts. That is one reason comparisons are length-matched.
 
 | column | how to read it |
 |---|---|
-| `diff` | B − A of the medians (length-matched: of the band medians, weighted). The sign is the direction: **+** B higher |
+| `diff` | B − A of the medians (length-matched: of the band medians, weighted). The sign is the direction: **+** B higher. For `*_is_wave` the "medians" are the % of sinusoidal bouts, so `diff` is in percentage points |
 | `ci_lo`, `ci_hi` | 95 % bootstrap interval of `diff`; it excludes 0 = a clear difference *between these two recordings* (not between animals) |
 | `cliffs_delta` | P(B > A) − P(B < A), from −1 to +1: overlap of the distributions, regardless of units. ≈ 0.15 small, 0.33 medium, ≥ 0.47 large (conventional bounds) |
 | `n_a`, `n_b` | values used: syllables or bouts |
@@ -429,9 +430,14 @@ recording, including those outside annotated bouts):
 | how much do the syllables vary? | `*_within_sd_*` | SD of the bout's syllable values |
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
 | drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ `wave_alpha`, default 0.05, recorded in `files.csv`); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
-| is there a rhythm? | `*_wave_amp_*`, `*_wave_period_s`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
+| is there a rhythm? | `*_wave_amp_*`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
+| is this bout sinusoidal? | `*_is_wave` | 1 = `*_wave_p` ≤ `wave_alpha`, 0 = tested and not (an exact straight line counts as 0), NaN = too short to test. Its mean is the share of sinusoidal bouts: per recording in `files.csv` (`*_wave_bouts_pct` of `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` |
+| how fast is the wave? | `*_wave_hz` | cycles per second, **only for significant waves** (NaN otherwise: the best period of a noise wave means nothing). The search runs from 2 cycles per bout to 1 cycle per 3 syllable intervals, so the possible rates depend on bout duration and syllable rate: compare within length bands, and check `syllable_rate_hz` too (syllables per cycle = `syllable_rate_hz` / `*_wave_hz`). An up-down zigzag every syllable is faster than this range: it shows as a negative `*_neighbour_corr`, not as a wave |
 
 Notes:
+- The share of sinusoidal bouts depends on bout length (more syllables, more power to detect
+  a wave), and pure noise gives about `wave_alpha` (5 %) sinusoidal bouts. Compare it between
+  recordings through the length-matched `*_is_wave` rows, not through `files.csv`'s pooled %.
 - Differences and neighbour pairs never span a syllable without a valid value.
 - dB differences are already ratios, so the intensity columns have no %-versions.
 - Step-size columns (mean |Δ|, RAP, RMS second difference, residual SD) were dropped. On

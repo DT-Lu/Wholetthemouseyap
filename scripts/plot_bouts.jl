@@ -31,11 +31,15 @@
 #   bout_dynamics.png   the bout dynamics columns of bouts.csv, one dot per bout and one column
 #                       per recording (bar = median): frequency on top, intensity below;
 #                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
-#                       − alternating), trend per s, and wave p (dashed line = wave_alpha).
+#                       − alternating), trend per s, wave p (dashed line = wave_alpha; above each
+#                       column: % of the tested bouts with a significant wave), and the wave
+#                       rate in cycles/s of the significant waves.
 #   <rec>_seq_pNN.png   one row per bout: syllable mean frequency and level against onset time,
 #                       the recording median (dashed), the median of the bout's length band
 #                       (dotted green), the fitted trend, and the fitted wave
 #                       when its p ≤ wave_alpha; the row title gives the bout's columns.
+#                       The y axis is the same for every bout of a recording (per measure), so
+#                       bouts can be compared by eye across rows and pages.
 #                       wave_alpha is read from files.csv: the value the pipeline used for the
 #                       trend column (PipelineParams(wave_alpha=…), default 0.05), so the drawn
 #                       line and the trend column always agree.
@@ -299,18 +303,36 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
     end
 end
 
+"""1 / 0 / NaN: the bout's wave is significant / not / untested (older folders: from wave_p)."""
+function wave_flag(b, p)
+    v = col(b, Symbol(p, "_is_wave"))
+    isfinite(v) && return v
+    hasproperty(b, Symbol(p, "_is_wave")) && return NaN
+    wp = col(b, Symbol(p, "_wave_p"))
+    return isfinite(wp) ? Float64(wp <= o[:wave_alpha]) : NaN
+end
+
+"""Period (s) of a bout's significant wave; NaN if none (older folders: *_wave_period_s)."""
+function wave_period(b, p)
+    hz = col(b, Symbol(p, "_wave_hz"))
+    isfinite(hz) && return 1 / hz
+    return wave_flag(b, p) == 1 ? col(b, Symbol(p, "_wave_period_s")) : NaN
+end
+
 if has_dyn
     panels = ((p, u) -> ("$(p)_within_sd_$u", "spread SD"),
               (p, u) -> ("$(p)_neighbour_corr", "neighbour corr"),
               (p, u) -> ("$(p)_trend_$(u)_per_s", "trend / s"),
-              (p, u) -> ("$(p)_wave_p", "wave p"))
+              (p, u) -> ("$(p)_wave_p", "wave p"),
+              (p, u) -> ("$(p)_wave_hz", "wave rate (sig.)"))
     labels = [stem_of(r) for r in recs]
-    local fig = Figure(size=(max(1100, 4 * 70 * length(recs) + 300), 720))
-    Label(fig[0, 1:4], "Bout dynamics — one dot per bout, bar = median; empty = too few syllables (NaN)";
+    local fig = Figure(size=(max(1350, 5 * 70 * length(recs) + 300), 720))
+    Label(fig[0, 1:5], "Bout dynamics — one dot per bout, bar = median; empty = too few syllables (NaN)";
           fontsize=16, tellwidth=false)
     for (row, (p, u, U, _, _, what)) in enumerate(DYN), (c, pan) in enumerate(panels)
         name, title = pan(p, u)
-        unit = endswith(name, "_corr") || endswith(name, "_p") ? "" : endswith(name, "_per_s") ? " ($U/s)" : " ($U)"
+        unit = endswith(name, "_corr") || endswith(name, "_p") ? "" : endswith(name, "_per_s") ? " ($U/s)" :
+               endswith(name, "_hz") ? " (cycles/s)" : " ($U)"
         ax = Axis(fig[row, c]; title="$what: $title$unit", xticks=(1:length(recs), labels),
                   xticklabelrotation=length(recs) > 3 ? π / 4 : 0.0)
         nnan = 0
@@ -328,9 +350,19 @@ if has_dyn
         end
         endswith(name, "_corr") && (hlines!(ax, [0.0]; color=:gray60); ylims!(ax, -1.05, 1.05))
         endswith(name, "_per_s") && hlines!(ax, [0.0]; color=:gray60)
+        if endswith(name, "_hz")                       # from 0: small rate differences stay small
+            hz = filter(isfinite, [col(b, Symbol(name)) for B in recbouts for b in B])
+            isempty(hz) || ylims!(ax, 0, 1.15maximum(hz))
+        end
         if endswith(name, "_p")
             hlines!(ax, [o[:wave_alpha]]; color=:red, linestyle=:dash)
-            ylims!(ax, -0.02, 1.02)
+            ylims!(ax, -0.02, 1.15)
+            for (ri, B) in enumerate(recbouts)          # share of sinusoidal bouts
+                w = filter(isfinite, [wave_flag(b, p) for b in B])
+                isempty(w) && continue
+                text!(ax, ri, 1.12; text=@sprintf("%.0f%% (%d/%d)", 100mean(w), Int(sum(w)), length(w)),
+                      align=(:center, :top), fontsize=10, color=:firebrick)
+            end
         end
         xlims!(ax, 0.4, length(recs) + 0.6)
         nnan > 0 && text!(ax, 0.98, 0.98; text="$nnan NaN", space=:relative, align=(:right, :top),
@@ -360,6 +392,18 @@ if has_dyn
         S = [s for s in syls if recording_key(s) == recording_key(rec) && s.bout != 0]
         isempty(B) && continue
         pages = collect(Iterators.partition(sort(B; by=b -> b.onset), o[:seq_rows]))
+        # one y range per measure for every bout of this recording (all rows and pages)
+        inb = Set(b.bout for b in B)
+        ylim = map(DYN) do (p, u, U, sc, rc, what)
+            v = [col(s, sc) for s in S if s.bout in inb]
+            v = filter(x -> isfinite(x) && (p != "f" || x > 0), v)
+            m = col(rec, rc)
+            isfinite(m) && push!(v, m)
+            isempty(v) && return nothing
+            lo, hi = extrema(v)
+            pad = max(0.05 * (hi - lo), 0.5)
+            (lo - pad, hi + pad)
+        end
         for (pi, page) in enumerate(pages)
             if o[:max_pages] > 0 && pi > o[:max_pages]
                 @info "$(rec.file): $(length(pages) - o[:max_pages]) more sequence page(s) not drawn (--max-pages)"
@@ -377,14 +421,16 @@ if has_dyn
                 t, y = t[keep], y[keep]
                 g(n) = col(b, Symbol(n))
                 wp = g("$(p)_wave_p")
-                wave = isfinite(wp) && wp <= o[:wave_alpha]
+                per = wave_period(b, p)
+                wave = isfinite(per)
                 ttl = @sprintf("bout %d, %s: SD %s %s · neighbour r %s · trend %s %s/s · wave p %s%s",
                                b.bout, what, fmt(g("$(p)_within_sd_$u")), U, fmt(g("$(p)_neighbour_corr")),
                                fmt(g("$(p)_trend_$(u)_per_s")), U, fmt(wp; d=3),
-                               wave ? @sprintf(" (%s %s, %s s)", fmt(g("$(p)_wave_amp_$u")), U,
-                                               fmt(g("$(p)_wave_period_s"); d=3)) : "")
+                               wave ? @sprintf(" (%s %s, %s cycles/s)", fmt(g("$(p)_wave_amp_$u")), U,
+                                               fmt(1 / per)) : "")
                 ax = Axis(fig[ri, ci]; title=ttl, titlesize=12, titlealign=:left, ylabel=U,
                           xlabel=ri == length(page) ? "onset (s)" : "")
+                ylim[ci] === nothing || ylims!(ax, ylim[ci]...)
                 m = col(rec, rc)
                 isfinite(m) && hlines!(ax, [m]; color=:gray50, linestyle=:dash)
                 bm = isempty(ss) ? NaN : col(first(ss), Symbol(p == "f" ? "f_band_median_khz" : "level_band_median_db"))
@@ -392,7 +438,7 @@ if has_dyn
                 isempty(t) && continue
                 scatterlines!(ax, t, y; color=ci == 1 ? :steelblue : :darkorange, markersize=8, linewidth=1)
                 if length(t) >= 3 && all(>(0), diff(t))
-                    tt, yy = dyn_curve(t, y, wave ? g("$(p)_wave_period_s") : NaN)
+                    tt, yy = dyn_curve(t, y, per)
                     lines!(ax, tt, yy; color=wave ? :firebrick : :black, linewidth=2)
                 end
             end

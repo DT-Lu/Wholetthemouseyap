@@ -71,3 +71,15 @@ end
     both = band_deviation(vcat(rows, r2), vcat(bts, b2))
     @test both[4].f_band_median_khz == 80 && both[length(rows) + 4].f_band_median_khz == 90
 end
+
+@testset "0/1 columns compared as % within bands" begin
+    # A: 20 % of bouts sinusoidal in each band, B: 60 %; B's bouts are longer
+    va = Float64[i % 5 == 0 for i in 1:100]; la = [i <= 50 ? 10.0 : 20.0 for i in 1:100]
+    vb = Float64[i % 5 < 3 for i in 1:100];  lb = [i <= 20 ? 10.0 : 20.0 for i in 1:100]
+    m = length_matched_difference(va, la, vb, lb; percent=true, nboot=300)
+    @test m.median_a ≈ 20 && m.median_b ≈ 60 && m.diff ≈ 40
+    @test all(bd -> bd.diff ≈ 40, m.bands)
+    @test m.ci_lo < 40 < m.ci_hi && m.ci_lo > 0
+    @test m.cliffs_delta ≈ 0.4                           # share_B − share_A
+    @test length_matched_difference(va, la, vb, lb; nboot=10).diff == 1   # medians of 0/1: useless
+end

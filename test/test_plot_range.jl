@@ -20,9 +20,9 @@ CSV.write(joinpath(out,"syllables.csv"), [(file="range",file_index=1,bout=1,onse
     f_mean_khz=10.0, snr_db=20.0, duration_ms=140.0, center_khz=10.0,
     f_band_median_khz=10.0, f_abs_dev_band_pct=0.0, level_band_median_db=20.0, level_abs_dev_band_db=0.0)])
 dyn = (f_within_sd_khz=NaN, f_neighbour_corr=NaN, f_trend_khz_per_s=NaN, f_wave_amp_khz=NaN,
-       f_wave_period_s=NaN, f_wave_r2=NaN, f_wave_p=NaN, level_within_sd_db=NaN,
+       f_wave_r2=NaN, f_wave_p=NaN, f_is_wave=NaN, f_wave_hz=NaN, level_within_sd_db=NaN,
        level_neighbour_corr=NaN, level_trend_db_per_s=NaN, level_wave_amp_db=NaN,
-       level_wave_period_s=NaN, level_wave_r2=NaN, level_wave_p=NaN)
+       level_wave_r2=NaN, level_wave_p=NaN, level_is_wave=NaN, level_wave_hz=NaN)
 CSV.write(joinpath(out,"bouts.csv"), [merge((file="range",file_index=1,bout=1,onset=.98,offset=1.12,n_syllables=1), dyn)])
 script = joinpath(root,"scripts/plot_bouts.jl")
 run(`$(Base.julia_cmd()) --project=$root $script $out --row-s=0.3 --rows=1`)

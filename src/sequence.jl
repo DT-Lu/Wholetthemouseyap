@@ -8,10 +8,14 @@
 #   drifting?          *_trend_*_per_s   slope over onset time: of the line fitted together with
 #                                        the wave when the wave is significant (p ≤ wave_alpha),
 #                                        else of a plain straight line
-#   rhythmic?          *_wave_amp, *_wave_period_s, *_wave_r2, *_wave_p
+#   rhythmic?          *_wave_amp, *_wave_r2, *_wave_p
 #                                        best sinusoid on top of the line; R² = share of the
 #                                        variance left by the line that the wave explains;
 #                                        p = shuffle test of that R² (needs ≥ min_n syllables)
+#   is it a wave?      *_is_wave         1 when p ≤ wave_alpha, 0 when not (a straight line: 0),
+#                                        NaN when untested; its mean is the share of sinusoidal bouts
+#   how fast?          *_wave_hz         cycles per second of the wave, only when it is significant
+#                                        (the best period of a noise wave means nothing): NaN otherwise
 # Step-size measures (mean |Δ|, RAP, RMS second difference, residual SD) were dropped: on
 # mixed synthetic sequences they correlate ≥ 0.9 with each other and with within_sd /
 # neighbour_corr, which together carry the same information.
@@ -103,15 +107,23 @@ end
     _dynamics_columns(v, onsets; prefix, unit, positive=true, wave_alpha=0.05)
 
 Bout columns `<prefix>_within_sd_<unit>`, `<prefix>_neighbour_corr`,
-`<prefix>_trend_<unit>_per_s`, `<prefix>_wave_amp_<unit>`, `<prefix>_wave_period_s`,
-`<prefix>_wave_r2`, `<prefix>_wave_p` from `sequence_features(v; t=onsets, wave_alpha)`.
+`<prefix>_trend_<unit>_per_s`, `<prefix>_wave_amp_<unit>`, `<prefix>_wave_r2`, `<prefix>_wave_p`,
+`<prefix>_is_wave` and `<prefix>_wave_hz` from `sequence_features(v; t=onsets, wave_alpha)`.
+
+`is_wave` is 1.0 when `wave_p ≤ wave_alpha`, 0.0 when the wave was tested and is not
+significant (or the bout is an exact straight line), NaN when the bout is too short to test.
+`wave_hz` = 1 / period, only for significant waves (NaN otherwise). The testable rates run
+from 2 cycles per bout to 1 cycle per 3 syllable intervals, so they depend on bout duration and
+syllable rate: compare them within bout-length bands (as `compare_files` does).
 """
 function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractString, positive::Bool=true,
                            wave_alpha::Real=0.05)
     s = sequence_features(Float64[x for x in v]; t=Float64[x for x in onsets], positive, wave_alpha)
     P, U = prefix, unit
+    sig = isfinite(s.wave_p) && s.wave_p <= wave_alpha
+    is_wave = isfinite(s.wave_p) ? Float64(sig) : s.wave_amplitude == 0 ? 0.0 : NaN
     names = Symbol.(("$(P)_within_sd_$U", "$(P)_neighbour_corr", "$(P)_trend_$(U)_per_s",
-                     "$(P)_wave_amp_$U", "$(P)_wave_period_s", "$(P)_wave_r2", "$(P)_wave_p"))
+                     "$(P)_wave_amp_$U", "$(P)_wave_r2", "$(P)_wave_p", "$(P)_is_wave", "$(P)_wave_hz"))
     return NamedTuple{names}((s.within_sd, s.neighbour_corr, s.trend_per_t, s.wave_amplitude,
-                              s.wave_period, s.wave_r2, s.wave_p))
+                              s.wave_r2, s.wave_p, is_wave, sig ? 1 / s.wave_period : NaN))
 end

@@ -57,7 +57,9 @@ end
     _, rows, _ = assemble_tables([r]; threshold=0.3)
     @test length(rows) == 2
     b = first(rows)
-    @test b.f_wave_period_s ≈ 0.6 atol = 0.005
+    @test b.f_wave_hz ≈ 1 / 0.6 atol = 0.015
+    @test b.f_is_wave == 1
+    @test !hasproperty(b, :f_wave_period_s)            # replaced by f_wave_hz
     @test b.f_wave_amp_khz ≈ 5 atol = 0.1
     @test b.f_wave_r2 > 0.99 && b.f_wave_p <= 0.01
     @test b.f_trend_khz_per_s ≈ 2 atol = 0.05            # drift, not tilted by the wave
@@ -91,13 +93,15 @@ end
     r = FileResult((file="lvl",), 300000.0, events, features, (;), nothing)
     _, rows, _ = assemble_tables([r]; threshold=0.3)
     b = only(rows)
-    @test b.level_wave_period_s ≈ 0.8 atol = 0.01
+    @test b.level_wave_hz ≈ 1 / 0.8 atol = 0.02
+    @test b.level_is_wave == 1
     @test b.level_wave_amp_db ≈ 3 atol = 0.1
     @test b.level_trend_db_per_s ≈ -4 atol = 0.1
     @test b.level_wave_r2 > 0.99 && b.level_wave_p <= 0.01
     @test b.level_within_sd_db ≈ std(lev)
     @test b.level_dev_mad_db ≈ level_deviation(lev, ones(Int, 48)).bout[1].level_dev_mad_db
     @test b.f_within_sd_khz == 0 && b.f_wave_amp_khz == 0  # flat frequency
+    @test b.f_is_wave == 0 && isnan(b.f_wave_hz)           # a straight line is not a wave
     # features without snr_db (timestamps-only rows) give NaN, not an error
     r0 = FileResult((file="nolvl",), 300000.0, events[1:3], NamedTuple[(f_mean_khz=60.0,) for _ in 1:3], (;), nothing)
     _, rows0, _ = assemble_tables([r0]; threshold=0.3)
@@ -116,4 +120,30 @@ end
     s1 = sequence_features(y; t, wave_alpha=1.0)
     @test s1.trend_per_t != plain[2]
     @test s1.wave_p == s.wave_p && s1.wave_amplitude == s.wave_amplitude
+end
+
+@testset "Wave rate and share of sinusoidal bouts" begin
+    # bout 1: wave of 2 cycles/s; bout 2: noise; bout 3: too short to test
+    rng = Xoshiro(5)
+    t1 = collect(0:0.05:1.6); t2 = collect(3:0.05:4.6); t3 = collect(7:0.05:7.3)
+    f1 = @. 70 + 4sin(2π * 2 * t1)
+    f2 = 70 .+ randn(rng, length(t2))
+    f3 = fill(70.0, length(t3))
+    t = [t1; t2; t3]
+    events = [USVEvent(x, x + 0.02, 10, 1) for x in t]
+    features = NamedTuple[(f_mean_khz=y, snr_db=30.0) for y in [f1; f2; f3]]
+    r = FileResult((file="w",), 300000.0, events, features, (;), nothing)
+    _, rows, _ = assemble_tables([r]; threshold=0.5)
+    @test length(rows) == 3
+    @test rows[1].f_is_wave == 1
+    @test rows[1].f_wave_hz ≈ 2 atol = 0.03
+    @test rows[2].f_wave_p > 0.05 && rows[2].f_is_wave == 0 && isnan(rows[2].f_wave_hz)
+    @test isnan(rows[3].f_is_wave) && isnan(rows[3].f_wave_hz)   # 7 syllables: untested
+    # files.csv: 1 of the 2 tested bouts
+    bts = [merge(b, (file_index=1,)) for b in rows]
+    sh = USVPipeline._wave_share(bts, 1)
+    @test sh.f_wave_bouts_pct == 50 && sh.f_wave_tested_bouts == 2
+    # α decides: with α = 1 every tested bout counts
+    _, rows1, _ = assemble_tables([r]; threshold=0.5, pp=PipelineParams(wave_alpha=1.0))
+    @test rows1[2].f_is_wave == 1 && isfinite(rows1[2].f_wave_hz)
 end
