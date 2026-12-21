@@ -172,7 +172,8 @@ function plot_distributions(file, groups, columns, title; ncol=5, max_dots=400, 
 end
 
 if !isempty(syls)
-    sylcols = [c for c in USVPipeline.COMPARE_SYLLABLE_FEATURES if hasproperty(first(syls), c)]
+    sylcols = [c for c in (USVPipeline.COMPARE_SYLLABLE_FEATURES..., :f_abs_dev_band_pct, :level_abs_dev_band_db)
+               if hasproperty(first(syls), c)]
     unit_of(c) = (s = string(c); endswith(s, "_per_s") ? "kHz/s" : endswith(s, "_khz") ? "kHz" :
                   endswith(s, "_ms") ? "ms" : endswith(s, "_db") ? "dB" : endswith(s, "_pct") ? "%" : "")
     sylunits = Dict(c => unit_of(c) for c in sylcols)

@@ -30,3 +30,37 @@ end
     m3 = length_matched_difference([1.0, 2.0], [2.0, 3.0], [1.0], [50.0]; nboot=10)
     @test isnan(m3.diff) && m3.n_a == 0 && isempty(m3.bands)
 end
+
+@testset "syllables within length-matched bouts" begin
+    rng = Xoshiro(9)
+    # 20 bouts of 10 syllables per side; each bout has its own offset (syllables of one bout
+    # are alike), so the bout, not the syllable, is the unit of resampling
+    mk(shift) = (ids = repeat(1:20, inner=10); off = randn(rng, 20);
+                 (v = shift .+ off[ids] .+ 0.1randn(rng, 200), l = fill(10.0, 200), ids = ids))
+    A, B = mk(0.0), mk(0.0)
+    syl = length_matched_difference(A.v, A.l, B.v, B.l; ca=A.ids, cb=B.ids, rng=Xoshiro(1), nboot=800)
+    naive = length_matched_difference(A.v, A.l, B.v, B.l; rng=Xoshiro(1), nboot=800)
+    @test syl.diff ≈ naive.diff                       # same point estimate
+    @test syl.n_a == 200 && syl.bouts_a == 20 && naive.bouts_a == 200
+    @test (syl.ci_hi - syl.ci_lo) > 2 * (naive.ci_hi - naive.ci_lo)   # honest (wider) CI
+    @test only(syl.bands).weight ≈ 20 * 20 / 40       # weights count bouts
+    @test_throws ArgumentError length_matched_difference(A.v, A.l, B.v, B.l; ca=A.ids)
+end
+
+@testset "deviation from the band median" begin
+    # one recording: bout 1 (short, 3 syllables) around 60 kHz, bout 2 (long, 10) around 80
+    rows = NamedTuple[]
+    for (b, n, f0) in ((1, 3, 60.0), (2, 10, 80.0)), i in 1:n
+        push!(rows, (mouse_id=1, bout=b, f_mean_khz=f0 + (i % 2 == 0 ? 1.0 : -1.0), snr_db=50.0 + i))
+    end
+    push!(rows, (mouse_id=1, bout=0, f_mean_khz=70.0, snr_db=40.0))   # outside every bout
+    out = band_deviation(rows, Dict((1, 1) => 3.0, (1, 2) => 10.0))
+    # each bout is measured against its own band (60 / 80 kHz), not the recording's ~79 kHz
+    @test [r.f_dev_from_band_khz for r in out[1:3]] ≈ [0, 2, 0]   # 59, 61, 59 → median 59
+    @test all(r -> abs(r.f_dev_from_band_khz) == 1.0, out[4:13])   # 79/81 around 80
+    @test out[4].f_abs_dev_band_pct ≈ 100 * 1 / 80
+    @test out[4].level_dev_from_band_db ≈ 51 - median(51:60)
+    @test isnan(out[end].f_dev_from_band_khz)                 # stray syllable: no band
+    one = band_deviation(rows[1:1], Dict((1, 1) => 3.0))      # < 2 values in the band
+    @test isnan(only(one).f_abs_dev_band_pct)
+end
