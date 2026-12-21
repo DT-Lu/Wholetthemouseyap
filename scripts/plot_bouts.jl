@@ -59,15 +59,25 @@ function parse_cli(args)
     pos = String[]
     o = Dict{Symbol,Any}(:files => nothing, :t0 => 0.0, :t1 => Inf, :row_s => 4.0, :rows => 5,
                          :max_pages => 0, :db_max => 30.0, :seq_rows => 6)
+    usage = "options: " * join(("--" * replace(String(k), "_" => "-") * "=…" for k in sort(collect(keys(o)))), " ")
     for a in args
         if startswith(a, "--")
-            k, v = split(a[3:end], "="; limit=2)
-            k = Symbol(replace(k, "-" => "_"))
+            kv = split(a[3:end], "="; limit=2)
+            k = Symbol(replace(kv[1], "-" => "_"))
             k === :wave_alpha && error("--wave-alpha is gone: the plot uses the wave_alpha in files.csv, " *
                                        "the value that set the trend column (PipelineParams(wave_alpha=…))")
-            haskey(o, k) || error("unknown option --$k")
-            o[k] = k === :files ? String.(split(v, ",")) :
-                   k in (:rows, :max_pages, :seq_rows) ? parse(Int, v) : parse(Float64, v)
+            haskey(o, k) || error("unknown option $a\n$usage")
+            (length(kv) == 2 && !isempty(kv[2])) ||
+                error("$a needs a value, e.g. --$(kv[1])=$(k === :files ? "m01,m03" : o[k] isa Int ? 3 : 1.5)")
+            v = kv[2]
+            if k === :files
+                o[k] = String.(split(v, ","))
+            else
+                T = k in (:rows, :max_pages, :seq_rows) ? Int : Float64
+                x = tryparse(T, v)
+                x === nothing && error("$a: '$v' is not $(T === Int ? "a whole number" : "a number")")
+                o[k] = x
+            end
         else
             push!(pos, a)
         end

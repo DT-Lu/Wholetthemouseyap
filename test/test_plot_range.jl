@@ -46,3 +46,21 @@ run(`$(Base.julia_cmd()) --project=$root $script $out $limited --row-s=0.3 --row
     @test isfile(joinpath(limited,"range_p01.png"))
     @test !isfile(joinpath(limited,"range_p02.png"))
 end
+
+@testset "plot_bouts options: clear errors, no crash" begin
+    # load only parse_cli from the script (no plotting stack)
+    ex = Meta.parseall(read(joinpath(@__DIR__, "..", "scripts", "plot_bouts.jl"), String))
+    def = only(e for e in ex.args if e isa Expr && e.head === :function && e.args[1].args[1] === :parse_cli)
+    M = Module(); Core.eval(M, def)
+    pc(a...) = Base.invokelatest(M.parse_cli, collect(String, a))
+    msg(a...) = try pc(a...); "" catch e; sprint(showerror, e) end
+    pos, o = pc("out", "--rows=3", "--t1=12.5", "--files=m01,m03")
+    @test pos == ["out"] && o[:rows] == 3 && o[:t1] == 12.5 && o[:files] == ["m01", "m03"]
+    @test occursin("unknown option --no-spec", msg("--no-spec"))         # used to be a BoundsError
+    @test occursin("--seq-rows=", msg("--no-spec"))                      # lists the options
+    @test occursin("needs a value", msg("--rows"))
+    @test occursin("needs a value", msg("--rows="))
+    @test occursin("not a whole number", msg("--rows=2.5"))
+    @test occursin("not a number", msg("--t0=abc"))
+    @test occursin("--wave-alpha is gone", msg("--wave-alpha"))
+end
