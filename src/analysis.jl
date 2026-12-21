@@ -175,6 +175,69 @@ const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :me
     :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s,
     :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s)
 
+"""
+Default bout-length bands for comparing bouts (in syllables): [1, 4), [4, 8), [8, 16), [16, 32),
+[32, 64), [64, ∞). Dynamics columns change with bout length (more syllables → more spread
+seen, steadier correlations, waves detectable at all), so bouts are only compared within a
+band.
+"""
+const BOUT_LENGTH_BINS = (1, 4, 8, 16, 32, 64)
+"""Bout columns that *are* the length: compared over all bouts, not within length bands."""
+const LENGTH_FEATURES = (:n_syllables, :duration_s)
+
+"""Index of the half-open band `[edges[k], edges[k+1])` holding `x` (last band open), 0 below the first."""
+length_bin(x::Real, edges) = isfinite(x) && x >= first(edges) ? findlast(<=(x), collect(edges)) : 0
+
+"""Label of band `k`: `4–7` for integer syllable counts, `[0.5, 1)` otherwise, `64+` for the last."""
+function length_bin_label(k::Int, edges; integer::Bool=true)
+    lo = edges[k]
+    k == length(edges) && return "$(lo)+"
+    hi = edges[k+1]
+    return integer && lo isa Integer && hi isa Integer ? (hi - 1 == lo ? "$lo" : "$(lo)–$(hi - 1)") : "[$lo, $hi)"
+end
+
+"""
+    length_matched_difference(va, la, vb, lb; edges=BOUT_LENGTH_BINS, rng, nboot=5000)
+
+B − A for bouts of similar length. `va`, `vb` are a bout feature and `la`, `lb` the bout lengths.
+In every length band holding bouts of **both** sides, it takes median(B) − median(A) and
+Cliff's delta. The bands are averaged with weight `n_A·n_B / (n_A + n_B)`, the precision of
+a difference. Bands with only one side's bouts are left out, so their bouts do not count.
+`median_a` / `median_b` are the same weighted averages of the band medians, so
+`diff = median_b − median_a`. The CI is a bootstrap within bands.
+Returns `(median_a, median_b, diff, ci_lo, ci_hi, cliffs_delta, n_a, n_b, bands)`, where
+`bands` holds one `(band, n_a, n_b, median_a, median_b, diff, cliffs_delta, weight)` per band
+used. Without a shared band everything is NaN.
+"""
+function length_matched_difference(va::AbstractVector{<:Real}, la::AbstractVector{<:Real},
+                                   vb::AbstractVector{<:Real}, lb::AbstractVector{<:Real};
+                                   edges=BOUT_LENGTH_BINS, rng=Xoshiro(1), nboot::Int=5000,
+                                   integer::Bool=true)
+    ka, kb = length_bin.(la, Ref(edges)), length_bin.(lb, Ref(edges))
+    bands = NamedTuple[]
+    A, B, W = Vector{Float64}[], Vector{Float64}[], Float64[]
+    for k in 1:length(edges)
+        a, b = Float64.(va[ka .== k]), Float64.(vb[kb .== k])
+        (isempty(a) || isempty(b)) && continue
+        w = length(a) * length(b) / (length(a) + length(b))
+        push!(A, a); push!(B, b); push!(W, w)
+        push!(bands, (band=length_bin_label(k, edges; integer), n_a=length(a), n_b=length(b),
+                      median_a=median(a), median_b=median(b), diff=median(b) - median(a),
+                      cliffs_delta=cliffs_delta(a, b), weight=w))
+    end
+    if isempty(W)
+        return (median_a=NaN, median_b=NaN, diff=NaN, ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN,
+                n_a=0, n_b=0, bands=bands)
+    end
+    wsum(f) = sum(W .* f) / sum(W)
+    ma, mb = wsum(median.(A)), wsum(median.(B))
+    boots = [wsum([median(rand(rng, b, length(b))) - median(rand(rng, a, length(a))) for (a, b) in zip(A, B)])
+             for _ in 1:nboot]
+    return (median_a=ma, median_b=mb, diff=mb - ma, ci_lo=quantile(boots, 0.025),
+            ci_hi=quantile(boots, 0.975), cliffs_delta=wsum([bd.cliffs_delta for bd in bands]),
+            n_a=sum(length, A), n_b=sum(length, B), bands=bands)
+end
+
 """Cliff's delta: P(b > a) − P(b < a). −1 … +1, sign = direction of B relative to A."""
 function cliffs_delta(a::AbstractVector, b::AbstractVector)
     s = 0
@@ -186,7 +249,8 @@ end
 
 """
     compare_files(file_a, file_b; channel=1, channel_b=channel, label_a, label_b,
-                  features, bout_features, outdir=nothing, nboot=5000, seed=1, pp)
+                  features, bout_features, length_by=:n_syllables,
+                  length_bins=BOUT_LENGTH_BINS, outdir=nothing, nboot=5000, seed=1, pp)
         -> (table, results, syllables, bouts, isi_info)
 
 Compare two recordings directly. Each side may be given by any of its files (X.h5 / X.wav,
@@ -197,6 +261,14 @@ the medians of A and B, the signed difference `diff = median(B) − median(A)`, 
 bootstrap CI (resampling syllables / bouts within each file), Cliff's delta and the counts.
 Call rate (syllables per minute) and the bout count are added as single-value rows.
 
+Bout features are compared between **bouts of similar length** only: bouts are put in
+bands of `length_by` (`:n_syllables`, or `:duration_s` with `length_bins` in seconds) and
+`length_matched_difference` combines the bands that both recordings have. Those rows have
+`matched = "<length_by> bands"`, and their `n_a` / `n_b` count only the bouts in shared bands.
+The length columns themselves (`LENGTH_FEATURES`) are compared over all bouts. Pass
+`length_bins=nothing` to compare all bouts for every feature, as before. The per-band
+numbers are written to `compare_by_length.csv`.
+
 With one file per side, the CI describes these two recordings only: syllables of one
 mouse in one session are not independent samples of that mouse, so it is not evidence about
 the animals or the conditions. Use several recordings per side with `compare_groups` for that.
@@ -206,8 +278,11 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                        label_a::AbstractString=only(recording_sources([file_a])).name,
                        label_b::AbstractString=only(recording_sources([file_b])).name,
                        features=COMPARE_SYLLABLE_FEATURES, bout_features=COMPARE_BOUT_FEATURES,
+                       length_by::Symbol=:n_syllables, length_bins=BOUT_LENGTH_BINS,
                        outdir=nothing, nboot::Int=5000, seed::Int=1,
                        pp::PipelineParams=PipelineParams())
+    length_bins === nothing || (issorted(collect(length_bins); lt=<=) && !isempty(length_bins)) ||
+        throw(ArgumentError("length_bins must be strictly increasing"))
     if label_a == label_b
         label_a, label_b = "A", "B"
     end
@@ -216,18 +291,32 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     results, syl, bts, info = run_files(files; outdir, pp)
     rng = Xoshiro(seed)
     table = NamedTuple[]
+    by_length = NamedTuple[]
+    matched_label = "$(length_by) bands"
     function addrow(level, rows, f)
         hasf(r) = haskey(r, f) && getproperty(r, f) isa Real && !isnan(getproperty(r, f))
-        va = Float64[getproperty(r, f) for r in rows if r.mouse_id == 1 && hasf(r)]
-        vb = Float64[getproperty(r, f) for r in rows if r.mouse_id == 2 && hasf(r)]
+        sel(m) = [r for r in rows if r.mouse_id == m && hasf(r)]
+        ra_, rb_ = sel(1), sel(2)
+        va = Float64[getproperty(r, f) for r in ra_]
+        vb = Float64[getproperty(r, f) for r in rb_]
+        if level == "bout" && length_bins !== nothing && !(f in LENGTH_FEATURES)
+            len(rs) = Float64[getproperty(r, length_by) for r in rs]
+            m = length_matched_difference(va, len(ra_), vb, len(rb_); edges=length_bins, rng, nboot,
+                                          integer=length_by === :n_syllables)
+            push!(table, (level=level, feature=String(f), matched=matched_label, median_a=m.median_a,
+                          median_b=m.median_b, diff=m.diff, ci_lo=m.ci_lo, ci_hi=m.ci_hi,
+                          cliffs_delta=m.cliffs_delta, n_a=m.n_a, n_b=m.n_b))
+            foreach(bd -> push!(by_length, merge((feature=String(f), length_by=String(length_by)), bd)), m.bands)
+            return
+        end
         if isempty(va) || isempty(vb)
-            push!(table, (level=level, feature=String(f), median_a=isempty(va) ? NaN : median(va),
+            push!(table, (level=level, feature=String(f), matched="", median_a=isempty(va) ? NaN : median(va),
                           median_b=isempty(vb) ? NaN : median(vb), diff=NaN, ci_lo=NaN, ci_hi=NaN,
                           cliffs_delta=NaN, n_a=length(va), n_b=length(vb)))
             return
         end
         boots = [median(rand(rng, vb, length(vb))) - median(rand(rng, va, length(va))) for _ in 1:nboot]
-        push!(table, (level=level, feature=String(f), median_a=median(va), median_b=median(vb),
+        push!(table, (level=level, feature=String(f), matched="", median_a=median(va), median_b=median(vb),
                       diff=median(vb) - median(va), ci_lo=quantile(boots, 0.025),
                       ci_hi=quantile(boots, 0.975), cliffs_delta=cliffs_delta(va, vb),
                       n_a=length(va), n_b=length(vb)))
@@ -243,13 +332,14 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                            ("f_rec_median_khz", frec(ra).f_rec_median_khz, frec(rb).f_rec_median_khz),
                            ("f_dev_mad_khz", frec(ra).f_dev_mad_khz, frec(rb).f_dev_mad_khz),
                            ("level_dev_mad_db", lrec(ra).level_dev_mad_db, lrec(rb).level_dev_mad_db))
-        push!(table, (level="recording", feature=name, median_a=Float64(fa), median_b=Float64(fb),
+        push!(table, (level="recording", feature=name, matched="", median_a=Float64(fa), median_b=Float64(fb),
                       diff=Float64(fb - fa), ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1))
     end
     foreach(f -> addrow("syllable", syl, f), features)
     foreach(f -> addrow("bout", bts, f), bout_features)
     if outdir !== nothing
         CSV.write(joinpath(outdir, "compare.csv"), table)
+        isempty(by_length) || CSV.write(joinpath(outdir, "compare_by_length.csv"), by_length)
     end
     return table, results, syl, bts, info
 end

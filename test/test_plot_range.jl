@@ -17,12 +17,12 @@ wavwrite(x,wav; Fs=fs, nbits=16, compression=WAV.WAVE_FORMAT_PCM)
 CSV.write(joinpath(out,"files.csv"), [(file="range", file_index=1, audio=wav, channel=1,
     bout_source="annotated", syllable_source="annotated", bout_threshold_s=NaN)])
 CSV.write(joinpath(out,"syllables.csv"), [(file="range",file_index=1,bout=1,onset_s=.98,offset_s=1.12,isi_before_ms=NaN,
-    f_mean_khz=10.0, snr_db=20.0)])
+    f_mean_khz=10.0, snr_db=20.0, duration_ms=140.0, center_khz=10.0)])
 dyn = (f_within_sd_khz=NaN, f_neighbour_corr=NaN, f_trend_khz_per_s=NaN, f_wave_amp_khz=NaN,
        f_wave_period_s=NaN, f_wave_r2=NaN, f_wave_p=NaN, level_within_sd_db=NaN,
        level_neighbour_corr=NaN, level_trend_db_per_s=NaN, level_wave_amp_db=NaN,
        level_wave_period_s=NaN, level_wave_r2=NaN, level_wave_p=NaN)
-CSV.write(joinpath(out,"bouts.csv"), [merge((file="range",file_index=1,bout=1,onset=.98,offset=1.12), dyn)])
+CSV.write(joinpath(out,"bouts.csv"), [merge((file="range",file_index=1,bout=1,onset=.98,offset=1.12,n_syllables=1), dyn)])
 script = joinpath(root,"scripts/plot_bouts.jl")
 run(`$(Base.julia_cmd()) --project=$root $script $out --row-s=0.3 --rows=1`)
 @testset "All recording pages by default" begin
@@ -32,6 +32,11 @@ end
 @testset "Bout dynamics plots" begin
     @test isfile(joinpath(out,"plots","bout_dynamics.png"))
     @test isfile(joinpath(out,"plots","range_seq_p01.png"))
+end
+@testset "Syllable and bout-length plots" begin
+    @test isfile(joinpath(out,"plots","syllable_features.png"))
+    @test isfile(joinpath(out,"plots","syllable_scatter.png"))
+    @test isfile(joinpath(out,"plots","bout_length.png"))
 end
 limited = joinpath(out,"limited")
 run(`$(Base.julia_cmd()) --project=$root $script $out $limited --row-s=0.3 --rows=1 --max-pages=1`)
