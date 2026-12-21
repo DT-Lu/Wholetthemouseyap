@@ -18,6 +18,13 @@
 #                       ISI threshold, purple = annotated in X_bouts.jld); bout edges as lines.
 #                       Each page = `--rows` rows of `--row-s` seconds. The page title says
 #                       where the syllables and bouts came from (annotated / detected).
+#   syllable_features.png  each syllable feature of compare.csv, one box per recording
+#                       (median, quartiles; dots = syllables, up to 400 per recording).
+#   syllable_scatter.png   duration × mean frequency and mean frequency × level, one dot per
+#                       syllable, colour = recording.
+#   bout_length.png     each bout feature against the bout's syllable count (log axis), with the
+#                       length bands that compare_files compares within (dashed) and each
+#                       recording's band medians; last panel = bouts per band and recording.
 #   bout_dynamics.png   the bout dynamics columns of bouts.csv, one dot per bout and one column
 #                       per recording (bar = median): frequency on top, intensity below;
 #                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
@@ -35,7 +42,7 @@
 #   --seq-rows=6      bouts per sequence page    --wave-alpha=0.05   draw waves with p ≤ this
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
-using .USVPipeline, CSV, CairoMakie, Statistics, Printf
+using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random
 
 function parse_cli(args)
     pos = String[]
@@ -124,6 +131,119 @@ recbouts = [[b for b in bouts if recording_key(b) == recording_key(rec) &&
              b.offset > o[:t0] && b.onset < o[:t1]] for rec in recs]
 has_dyn = !isempty(bouts) && hasproperty(first(bouts), :f_within_sd_khz)
 has_dyn || @warn "bouts.csv has no dynamics columns (f_within_sd_khz, …): rerun the pipeline; no dynamics plots"
+
+# ── syllable features ────────────────────────────────────────────────
+reccolor(i) = Makie.wong_colors()[mod1(i, 7)]
+labels = [stem_of(r) for r in recs]
+recsyls = [[s for s in syls if recording_key(s) == recording_key(rec) &&
+            s.offset_s > o[:t0] && s.onset_s < o[:t1]] for rec in recs]
+
+"""Value of column `c` per recording, finite values only."""
+values_by_rec(groups, c) = [filter(isfinite, [col(r, c) for r in g]) for g in groups]
+
+"""
+One panel per column: box (median, quartiles, whiskers 1.5 IQR) per recording, with up to
+`max_dots` of its values as dots. `units` maps a column to its axis label.
+"""
+function plot_distributions(file, groups, columns, title; ncol=5, max_dots=400, units=Dict())
+    cols = [c for c in columns if any(!isempty, values_by_rec(groups, c))]
+    isempty(cols) && return false
+    nrow = cld(length(cols), ncol)
+    fig = Figure(size=(max(1200, ncol * (90 + 45length(groups))), 260nrow + 70))
+    Label(fig[0, 1:min(ncol, length(cols))], title; fontsize=16, tellwidth=false)
+    rng = Xoshiro(1)
+    for (i, c) in enumerate(cols)
+        ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13,
+                  ylabel=get(units, c, ""), xticks=(1:length(groups), labels),
+                  xticklabelrotation=length(groups) > 3 ? π / 4 : 0.0)
+        for (ri, v) in enumerate(values_by_rec(groups, c))
+            isempty(v) && continue
+            boxplot!(ax, fill(ri, length(v)), v; color=(reccolor(ri), 0.35), show_outliers=false,
+                     width=0.6, whiskerwidth=0.4)
+            d = length(v) > max_dots ? v[randperm(rng, length(v))[1:max_dots]] : v
+            scatter!(ax, ri .+ 0.5 .* (rand(rng, length(d)) .- 0.5), d; color=(reccolor(ri), 0.45),
+                     markersize=4)
+        end
+        xlims!(ax, 0.4, length(groups) + 0.6)
+    end
+    save(joinpath(outdir, file), fig)
+    @info "wrote $file"
+    return true
+end
+
+if !isempty(syls)
+    sylcols = [c for c in USVPipeline.COMPARE_SYLLABLE_FEATURES if hasproperty(first(syls), c)]
+    unit_of(c) = (s = string(c); endswith(s, "_per_s") ? "kHz/s" : endswith(s, "_khz") ? "kHz" :
+                  endswith(s, "_ms") ? "ms" : endswith(s, "_db") ? "dB" : endswith(s, "_pct") ? "%" : "")
+    sylunits = Dict(c => unit_of(c) for c in sylcols)
+    plot_distributions("syllable_features.png", recsyls, sylcols,
+                       "Syllable features per recording — box = median and quartiles, dots = syllables " *
+                       "(up to 400 per recording)"; units=sylunits) ||
+        @warn "syllables.csv has no feature columns (no audio?): no syllable feature plot"
+    # the two classic USV views: duration × frequency, frequency × level
+    pairs = [(x, y) for (x, y) in ((:duration_ms, :f_mean_khz), (:f_mean_khz, :snr_db))
+             if hasproperty(first(syls), x) && hasproperty(first(syls), y)]
+    if !isempty(pairs)
+        local fig = Figure(size=(520length(pairs) + 160, 500))
+        Label(fig[0, 1:length(pairs)], "Syllables — one dot per syllable, colour = recording"; fontsize=16, tellwidth=false)
+        for (pi_, (x, y)) in enumerate(pairs)
+            ax = Axis(fig[1, pi_]; xlabel="$x ($(unit_of(x)))", ylabel="$y ($(unit_of(y)))")
+            for (ri, g) in enumerate(recsyls)
+                xs, ys = [col(s, x) for s in g], [col(s, y) for s in g]
+                k = isfinite.(xs) .& isfinite.(ys)
+                any(k) && scatter!(ax, xs[k], ys[k]; color=(reccolor(ri), 0.5), markersize=5, label=labels[ri])
+            end
+            pi_ == length(pairs) && any(!isempty, recsyls) && Legend(fig[1, length(pairs)+1], ax; framevisible=false)
+        end
+        save(joinpath(outdir, "syllable_scatter.png"), fig)
+        @info "wrote syllable_scatter.png"
+    end
+end
+
+# ── bout features against bout length (what the length-matched comparison compares) ──
+if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
+    edges = collect(USVPipeline.BOUT_LENGTH_BINS)
+    bcols = [c for c in USVPipeline.COMPARE_BOUT_FEATURES
+             if !(c in USVPipeline.LENGTH_FEATURES) && hasproperty(first(bouts), c)]
+    ncol = 4
+    nrow = cld(length(bcols) + 1, ncol)
+    local fig = Figure(size=(1500, 280nrow + 70))
+    Label(fig[0, 1:ncol], "Bout features against bout length — dashed = length bands compared in " *
+          "compare.csv, line = band median per recording"; fontsize=16, tellwidth=false)
+    lens = [[col(b, :n_syllables) for b in B] for B in recbouts]
+    xt = [e for e in edges if e <= max(2, maximum(vcat(0, filter(isfinite, reduce(vcat, lens; init=Float64[])))))]
+    for (i, c) in enumerate(bcols)
+        ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13, xscale=log2,
+                  xticks=(Float64.(xt), string.(xt)), xlabel=i > length(bcols) - ncol ? "syllables in bout" : "")
+        vlines!(ax, Float64[e for e in edges[2:end]]; color=:gray70, linestyle=:dash)
+        for (ri, B) in enumerate(recbouts)
+            n, v = lens[ri], [col(b, c) for b in B]
+            k = isfinite.(n) .& isfinite.(v) .& (n .>= 1)
+            any(k) || continue
+            jit = n[k] .* 2 .^ (0.15 .* (((1:count(k)) .* 0.618034) .% 1 .- 0.5))
+            scatter!(ax, jit, v[k]; color=(reccolor(ri), 0.5), markersize=6)
+            bk = length_bin.(n[k], Ref(edges))
+            for band in unique(bk)
+                band == 0 && continue
+                lo = Float64(edges[band]); hi = band == length(edges) ? 2lo : Float64(edges[band+1])
+                lines!(ax, [lo, hi], fill(median(v[k][bk .== band]), 2); color=reccolor(ri), linewidth=3)
+            end
+        end
+    end
+    # last panel: how many bouts each recording has per band (the comparison's n)
+    axn = Axis(fig[cld(length(bcols) + 1, ncol), mod1(length(bcols) + 1, ncol)]; title="bouts per length band",
+              xticks=(1:length(edges), [length_bin_label(k, edges) for k in 1:length(edges)]),
+              xlabel="syllables in bout", ylabel="bouts")
+    w = 0.8 / length(recs)
+    for (ri, n) in enumerate(lens)
+        cnt = [count(==(k), length_bin.(filter(isfinite, n), Ref(edges))) for k in 1:length(edges)]
+        barplot!(axn, (1:length(edges)) .+ (ri - (length(recs) + 1) / 2) * w, cnt; width=w,
+                 color=reccolor(ri), label=labels[ri])
+    end
+    axislegend(axn; position=:rt, framevisible=false)
+    save(joinpath(outdir, "bout_length.png"), fig)
+    @info "wrote bout_length.png"
+end
 
 if has_dyn
     panels = ((p, u) -> ("$(p)_within_sd_$u", "spread SD"),

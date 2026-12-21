@@ -59,6 +59,24 @@ The same rules apply to the comparison and to the bout script below; both write
 The table (B − A per feature) is printed, and `syllables.csv`, `bouts.csv`, `files.csv`,
 `compare.csv` are saved in a folder next to A: `compare_<A>_vs_<B>`.
 
+**Bouts are compared with bouts of similar length.** Most bout features change with the
+number of syllables. A longer bout shows more spread, has steadier correlations, and only
+long bouts can show a wave at all. If B simply sang longer bouts, a whole-bout comparison
+would report a difference that is only bout length. So `compare_files` sorts bouts into
+syllable-count bands (1–3, 4–7, 8–15, 16–31, 32–63, 64+) and compares A with B within each
+band. Bands where only one recording has bouts are skipped. The band differences are
+averaged, weighted by n_A·n_B/(n_A+n_B), and the CI is a bootstrap within bands.
+
+These rows are marked `≈` in the printout and `matched = "n_syllables bands"` in
+`compare.csv`. Their `n_A` / `n_B` count only the bouts in shared bands, so a small n means
+the two recordings barely overlap in bout length. The per-band numbers are in
+`compare_by_length.csv`.
+
+`n_syllables` and `duration_s` *are* the length, so they are still compared over all bouts.
+Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
+duration in seconds; `length_bins=nothing` turns matching off. `bout_length.png` (see
+below) shows each feature against bout length, with the bands drawn in.
+
 ## Bouts for a set of recordings
 
 1. Double-click `run_bouts.bat` (or `julia --project=. scripts/bouts_from_jld.jl`)
@@ -92,6 +110,14 @@ Plots go to `<folder>/plots`:
 - `<recording>_pNN.png`: spectrogram pages. In the strip above: syllables (blue = in a bout,
   red = outside every annotated bout) and numbered bouts (orange = ISI threshold, purple =
   annotated). The title shows that page's time range, counts, and annotation sources.
+- `syllable_features.png`: every syllable feature of the comparison, one box per recording
+  (median, quartiles, whiskers at 1.5 IQR), plus up to 400 syllables per recording as dots.
+- `syllable_scatter.png`: duration × mean frequency and mean frequency × level, one dot per
+  syllable, coloured by recording.
+- `bout_length.png`: each bout feature against the bout's syllable count (log axis). Dashed
+  lines are the length bands the comparison uses; each recording's band medians are drawn
+  as lines. The last panel counts bouts per band per recording, so you can see how much
+  data the length-matched comparison has.
 - `bout_dynamics.png`: the bout dynamics columns, one dot per bout and one column per
   recording (bar = median). Frequency on top, intensity below: spread SD, neighbour
   correlation, trend per s, wave p (red dots = p ≤ `--wave-alpha`, default 0.05).
@@ -222,6 +248,6 @@ Notes:
 - A slow level trend can be the mouse moving relative to the microphone, not a vocal change.
 - Within-syllable (frame-to-frame) variability is a different scale: `jitter_rap_pct`
   (frequency) and `shimmer_apq3_pct` (intensity).
-- `compare_files` compares at bout level `*_within_sd_*`, `*_neighbour_corr` and the trends,
+- `compare_files` compares at bout level (length-matched) `*_within_sd_*`, `*_neighbour_corr` and the trends,
   `f_abs_dev_pct` and `level_abs_dev_db` at syllable level, and `f_dev_mad_khz` and
   `level_dev_mad_db` at recording level.
