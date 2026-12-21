@@ -16,6 +16,8 @@ Base.@kwdef struct PipelineParams
     detect::DetectParams = DetectParams()
     feature::FeatureParams = FeatureParams()
     isi_default::Float64 = 0.25        # s, used when the ISI histogram is not bimodal
+    wave_alpha::Float64 = 0.05         # a bout's wave counts (and sets the trend) when wave_p ≤ this;
+                                       # written to files.csv so plot_bouts.jl uses the same value
 end
 
 struct FileResult
@@ -136,19 +138,21 @@ function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, out
         mkpath(outdir)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
         CSV.write(joinpath(outdir, "bouts.csv"), bts)
-        CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts; threshold_s=info.threshold_s))
+        CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts; threshold_s=info.threshold_s,
+                                                                  wave_alpha=pp.wave_alpha))
     end
     return results, syl, bts, info
 end
 
 """
 One row per recording: sources, length, counts, per-minute rates, the ISI bout threshold
-used (`bout_threshold_s`; NaN where bouts are annotated), and how much syllable mean
+used (`bout_threshold_s`; NaN where bouts are annotated), the wave significance level of the
+bout dynamics (`wave_alpha`), and how much syllable mean
 frequencies fluctuate around the recording median (`f_rec_median_khz`, `f_dev_mad_khz`,
 `f_dev_pct`; see `freq_deviation`) and syllable levels fluctuate around the recording
 median (`level_rec_median_db`, `level_dev_mad_db`; see `level_deviation`).
 """
-function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN)
+function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN, wave_alpha::Real=0.05)
     rows = NamedTuple[]
     for (fi, r) in enumerate(results)
         m = r.meta
@@ -162,7 +166,8 @@ function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN
                      n_syllables=length(r.events), n_bouts=nb, n_outside_bouts=nout,
                      syllables_per_min=60length(r.events) / m.recording_s,
                      bouts_per_min=60nb / m.recording_s,
-                     bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN), fr, lr))
+                     bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN,
+                     wave_alpha=Float64(wave_alpha)), fr, lr))
     end
     return rows
 end
@@ -552,8 +557,10 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
         for b in rows
             idx = findall(==(b.bout), ids)
             on = [r.events[i].onset for i in idx]
-            seq = _dynamics_columns([r.features[i].f_mean_khz for i in idx], on; prefix="f", unit="khz")
-            lseq = _dynamics_columns(_levels(r.features[idx]), on; prefix="level", unit="db", positive=false)
+            seq = _dynamics_columns([r.features[i].f_mean_khz for i in idx], on; prefix="f", unit="khz",
+                                    wave_alpha=pp.wave_alpha)
+            lseq = _dynamics_columns(_levels(r.features[idx]), on; prefix="level", unit="db", positive=false,
+                                     wave_alpha=pp.wave_alpha)
             push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ), seq,
                              get(lstat.bout, b.bout, _NAN_BOUT_LEVEL), lseq))
         end
