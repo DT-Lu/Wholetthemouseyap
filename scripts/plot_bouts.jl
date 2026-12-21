@@ -25,12 +25,16 @@
 #   bout_length.png     each bout feature against the bout's syllable count (log axis), with the
 #                       length bands that compare_files compares within (dashed) and each
 #                       recording's band medians; last panel = bouts per band and recording.
+#   band_deviation.png  per length band and recording: the median each syllable's deviation is
+#                       measured from (left, with the recording median dashed) and the
+#                       syllables' |deviation| from it (right), frequency and intensity.
 #   bout_dynamics.png   the bout dynamics columns of bouts.csv, one dot per bout and one column
 #                       per recording (bar = median): frequency on top, intensity below;
 #                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
 #                       − alternating), trend per s, and wave p (dashed line = --wave-alpha).
 #   <rec>_seq_pNN.png   one row per bout: syllable mean frequency and level against onset time,
-#                       the recording median (dashed), the fitted trend, and the fitted wave
+#                       the recording median (dashed), the median of the bout's length band
+#                       (dotted green), the fitted trend, and the fitted wave
 #                       when its p ≤ --wave-alpha; the row title gives the bout's columns.
 #                       Needs no audio.
 # Options
@@ -246,6 +250,48 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
     @info "wrote bout_length.png"
 end
 
+# ── deviation from the bout-length band median (syllables.csv *_band_* columns) ──
+if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bouts)
+    edges = collect(USVPipeline.BOUT_LENGTH_BINS)
+    nsyl = Dict((recording_key(b), b.bout) => col(b, :n_syllables) for b in bouts)
+    sband(s) = s.bout == 0 ? 0 : length_bin(get(nsyl, (recording_key(s), s.bout), NaN), edges)
+    used = sort(unique(filter(>(0), [sband(s) for g in recsyls for s in g])))
+    if !isempty(used)
+        local fig = Figure(size=(max(1200, 260 * length(used) + 500), 760))
+        Label(fig[0, 1:2], "Syllables against the median of their bout-length band — left: the band " *
+              "medians (the references); right: each syllable's distance from it"; fontsize=16, tellwidth=false)
+        xt = (1:length(used), [length_bin_label(k, edges) for k in used])
+        w = 0.8 / length(recs)
+        for (row, (ref, dev, rc, U, what)) in enumerate(((:f_band_median_khz, :f_abs_dev_band_pct, :f_rec_median_khz, "kHz", "frequency"),
+                                                       (:level_band_median_db, :level_abs_dev_band_db, :level_rec_median_db, "dB", "intensity")))
+            axr = Axis(fig[row, 1]; title="$what: band median (dashed = recording median)", ylabel=U,
+                       xticks=xt, xlabel=row == 2 ? "syllables in bout" : "")
+            axd = Axis(fig[row, 2]; title="$what: |deviation from band median|",
+                       ylabel=U == "kHz" ? "% of band median" : "dB", xticks=xt, xlabel=row == 2 ? "syllables in bout" : "")
+            for (ri, g) in enumerate(recsyls)
+                x0 = ri - (length(recs) + 1) / 2
+                refs = [(xi, first(filter(isfinite, [col(s, ref) for s in g if sband(s) == k]))) for (xi, k) in enumerate(used)
+                        if any(s -> sband(s) == k && isfinite(col(s, ref)), g)]
+                if !isempty(refs)
+                    scatterlines!(axr, first.(refs) .+ x0 * w, last.(refs); color=reccolor(ri), markersize=10,
+                                  label=labels[ri])
+                end
+                m = col(recs[ri], rc)
+                isfinite(m) && hlines!(axr, [m]; color=(reccolor(ri), 0.6), linestyle=:dash)
+                xs, ys = Float64[], Float64[]
+                for (xi, k) in enumerate(used), s in g
+                    v = col(s, dev)
+                    sband(s) == k && isfinite(v) && (push!(xs, xi + x0 * w); push!(ys, v))
+                end
+                isempty(ys) || boxplot!(axd, xs, ys; width=w * 0.9, color=(reccolor(ri), 0.5), show_outliers=false)
+            end
+            row == 1 && axislegend(axr; position=:lt, framevisible=false)
+        end
+        save(joinpath(outdir, "band_deviation.png"), fig)
+        @info "wrote band_deviation.png"
+    end
+end
+
 if has_dyn
     panels = ((p, u) -> ("$(p)_within_sd_$u", "spread SD"),
               (p, u) -> ("$(p)_neighbour_corr", "neighbour corr"),
@@ -313,7 +359,8 @@ if has_dyn
                 break
             end
             local fig = Figure(size=(1500, 260 * length(page) + 60))
-            Label(fig[0, 1:2], "$(rec.file) — syllable sequences per bout (dashed = recording median, " *
+            Label(fig[0, 1:2], "$(rec.file) — syllable sequences per bout (dashed = recording median, dotted green = median " *
+                  "of its bout-length band, " *
                   "line = trend, curve = wave with p ≤ $(o[:wave_alpha]))"; fontsize=16, tellwidth=false)
             for (ri, b) in enumerate(page), (ci, (p, u, U, sc, rc, what)) in enumerate(DYN)
                 ss = sort([s for s in S if s.bout == b.bout]; by=s -> s.onset_s)
@@ -333,6 +380,8 @@ if has_dyn
                           xlabel=ri == length(page) ? "onset (s)" : "")
                 m = col(rec, rc)
                 isfinite(m) && hlines!(ax, [m]; color=:gray50, linestyle=:dash)
+                bm = isempty(ss) ? NaN : col(first(ss), Symbol(p == "f" ? "f_band_median_khz" : "level_band_median_db"))
+                isfinite(bm) && hlines!(ax, [bm]; color=:seagreen, linestyle=:dot, linewidth=2)
                 isempty(t) && continue
                 scatterlines!(ax, t, y; color=ci == 1 ? :steelblue : :darkorange, markersize=8, linewidth=1)
                 if length(t) >= 3 && all(>(0), diff(t))

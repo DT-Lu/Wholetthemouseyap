@@ -131,6 +131,7 @@ function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, out
                " — ch $(m.channel), $(round(m.recording_s; digits=1)) s")
     end
     syl, bts, info = assemble_tables(results; pp, threshold)
+    syl = band_deviation(syl, bts)
     if outdir !== nothing
         mkpath(outdir)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
@@ -264,25 +265,31 @@ function cliffs_delta(a::AbstractVector, b::AbstractVector)
 end
 
 """
-    band_deviation(syllables, boutlen; edges=BOUT_LENGTH_BINS) -> syllables
+    band_deviation(syllables, bouts; edges=BOUT_LENGTH_BINS, length_by=:n_syllables) -> syllables
 
 Adds the deviation of each syllable from the median of **its recording's syllables in bouts
-of the same length band** (see `length_matched_difference`), so a recording's mix of short
-and long bouts no longer shifts its reference:
-  f_dev_from_band_khz, f_abs_dev_band_pct   (f_mean_khz; % of the band median)
-  level_dev_from_band_db, level_abs_dev_band_db   (snr_db)
-`boutlen[(mouse_id, bout)]` is each bout's length in the unit of `edges`. Syllables outside
-every bout, values that are not finite, and bands with fewer than 2 valid values get NaN.
+of the same length band** (`length_by` of the bout, banded by `edges`; see
+`length_matched_difference`), so a recording's mix of short and long bouts no longer shifts
+its reference:
+  f_band_median_khz, f_dev_from_band_khz, f_abs_dev_band_pct   (f_mean_khz; % of the band median)
+  level_band_median_db, level_dev_from_band_db, level_abs_dev_band_db   (snr_db)
+Recordings are told apart by `file_index`. Syllables outside every bout, values that are not
+finite, and bands with fewer than 2 valid values get NaN.
 The median, not the mean, is the reference: it is the centre that minimises the absolute
 deviations these columns measure, and one stray frame cannot move it.
+`run_files` adds these columns with the default bands; `compare_files` recomputes them for its
+`length_by` / `length_bins`.
 """
-function band_deviation(rows::AbstractVector, boutlen::AbstractDict; edges=BOUT_LENGTH_BINS)
-    band(r) = r.bout == 0 || !haskey(boutlen, (r.mouse_id, r.bout)) ? 0 :
-              length_bin(boutlen[(r.mouse_id, r.bout)], edges)
+function band_deviation(rows::AbstractVector, bouts::AbstractVector; edges=BOUT_LENGTH_BINS,
+                        length_by::Symbol=:n_syllables)
+    rid(r) = hasproperty(r, :file_index) ? r.file_index : r.mouse_id
+    boutlen = Dict((rid(b), b.bout) => Float64(getproperty(b, length_by)) for b in bouts)
+    band(r) = r.bout == 0 || !haskey(boutlen, (rid(r), r.bout)) ? 0 :
+              length_bin(boutlen[(rid(r), r.bout)], edges)
     val(r, c) = hasproperty(r, c) && getproperty(r, c) isa Real ? Float64(getproperty(r, c)) : NaN
-    keys_ = [(r.mouse_id, band(r)) for r in rows]
+    keys_ = [(rid(r), band(r)) for r in rows]
     function refs(c)
-        ref = Dict{Tuple{Int,Int},Float64}()
+        ref = Dict{Any,Float64}()
         for key in unique(keys_)
             key[2] == 0 && continue
             v = filter(isfinite, [val(rows[i], c) for i in eachindex(rows) if keys_[i] == key])
@@ -291,13 +298,13 @@ function band_deviation(rows::AbstractVector, boutlen::AbstractDict; edges=BOUT_
         return ref
     end
     rf, rl = refs(:f_mean_khz), refs(:snr_db)
-    out = similar(rows, NamedTuple)
+    out = Vector{NamedTuple}(undef, length(rows))
     for (i, r) in enumerate(rows)
         k = keys_[i]
         fr, lr = get(rf, k, NaN), get(rl, k, NaN)
         df, dl = val(r, :f_mean_khz) - fr, val(r, :snr_db) - lr
-        out[i] = merge(r, (f_dev_from_band_khz=df, f_abs_dev_band_pct=100abs(df) / fr,
-                           level_dev_from_band_db=dl, level_abs_dev_band_db=abs(dl)))
+        out[i] = merge(r, (f_band_median_khz=fr, f_dev_from_band_khz=df, f_abs_dev_band_pct=100abs(df) / fr,
+                           level_band_median_db=lr, level_dev_from_band_db=dl, level_abs_dev_band_db=abs(dl)))
     end
     return out
 end
@@ -325,7 +332,7 @@ matched rows. Matched rows have `matched = "<length_by> bands"`. Their `n_a` / `
 values in shared bands, and `bouts_a` / `bouts_b` count the bouts those values come from.
 The deviation features `f_abs_dev_pct` / `level_abs_dev_db` (from the recording's median) are
 replaced by `f_abs_dev_band_pct` / `level_abs_dev_band_db` (from the median of the recording's
-syllables in the same band; `band_deviation`, also added to `syllables.csv`), because the
+syllables in the same band; `band_deviation`, in `syllables.csv`), because the
 recording median itself depends on the mix of bout lengths.
 The length columns themselves (`LENGTH_FEATURES`) are compared over all bouts. Pass
 `length_bins=nothing` to compare everything unmatched, as before. The per-band numbers are
@@ -414,8 +421,10 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     end
     if length_bins !== nothing
         # deviations from the recording's median *within the band*, not over all its syllables
-        syl = band_deviation(syl, boutlen; edges=length_bins)
-        outdir === nothing || CSV.write(joinpath(outdir, "syllables.csv"), syl)
+        if length_by !== :n_syllables || collect(length_bins) != collect(BOUT_LENGTH_BINS)
+            syl = band_deviation(syl, bts; edges=length_bins, length_by)   # run_files used the defaults
+            outdir === nothing || CSV.write(joinpath(outdir, "syllables.csv"), syl)
+        end
         swap = Dict(:f_abs_dev_pct => :f_abs_dev_band_pct, :level_abs_dev_db => :level_abs_dev_band_db)
         features = [get(swap, f, f) for f in features]
     end
