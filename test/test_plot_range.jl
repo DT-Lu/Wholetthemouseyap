@@ -20,9 +20,9 @@ CSV.write(joinpath(out,"syllables.csv"), [(file="range",file_index=1,bout=1,onse
     f_mean_khz=10.0, snr_db=20.0, duration_ms=140.0, center_khz=10.0,
     f_band_median_khz=10.0, f_abs_dev_band_pct=0.0, level_band_median_db=20.0, level_abs_dev_band_db=0.0)])
 dyn = (f_within_sd_khz=NaN, f_neighbour_corr=NaN, f_trend_khz_per_s=NaN, f_wave_amp_khz=NaN,
-       f_wave_period_s=NaN, f_wave_r2=NaN, f_wave_p=NaN, level_within_sd_db=NaN,
+       f_wave_r2=NaN, f_wave_p=NaN, f_is_wave=NaN, f_wave_hz=NaN, level_within_sd_db=NaN,
        level_neighbour_corr=NaN, level_trend_db_per_s=NaN, level_wave_amp_db=NaN,
-       level_wave_period_s=NaN, level_wave_r2=NaN, level_wave_p=NaN)
+       level_wave_r2=NaN, level_wave_p=NaN, level_is_wave=NaN, level_wave_hz=NaN)
 CSV.write(joinpath(out,"bouts.csv"), [merge((file="range",file_index=1,bout=1,onset=.98,offset=1.12,n_syllables=1), dyn)])
 script = joinpath(root,"scripts/plot_bouts.jl")
 run(`$(Base.julia_cmd()) --project=$root $script $out --row-s=0.3 --rows=1`)
@@ -45,4 +45,22 @@ run(`$(Base.julia_cmd()) --project=$root $script $out $limited --row-s=0.3 --row
 @testset "Explicit page cap" begin
     @test isfile(joinpath(limited,"range_p01.png"))
     @test !isfile(joinpath(limited,"range_p02.png"))
+end
+
+@testset "plot_bouts options: clear errors, no crash" begin
+    # load only parse_cli from the script (no plotting stack)
+    ex = Meta.parseall(read(joinpath(@__DIR__, "..", "scripts", "plot_bouts.jl"), String))
+    def = only(e for e in ex.args if e isa Expr && e.head === :function && e.args[1].args[1] === :parse_cli)
+    M = Module(); Core.eval(M, def)
+    pc(a...) = Base.invokelatest(M.parse_cli, collect(String, a))
+    msg(a...) = try pc(a...); "" catch e; sprint(showerror, e) end
+    pos, o = pc("out", "--rows=3", "--t1=12.5", "--files=m01,m03")
+    @test pos == ["out"] && o[:rows] == 3 && o[:t1] == 12.5 && o[:files] == ["m01", "m03"]
+    @test occursin("unknown option --no-spec", msg("--no-spec"))         # used to be a BoundsError
+    @test occursin("--seq-rows=", msg("--no-spec"))                      # lists the options
+    @test occursin("needs a value", msg("--rows"))
+    @test occursin("needs a value", msg("--rows="))
+    @test occursin("not a whole number", msg("--rows=2.5"))
+    @test occursin("not a number", msg("--t0=abc"))
+    @test occursin("--wave-alpha is gone", msg("--wave-alpha"))
 end

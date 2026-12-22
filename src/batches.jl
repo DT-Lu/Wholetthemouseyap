@@ -5,7 +5,8 @@
 # if they were makes almost any difference "significant".
 #
 #   1. per animal and bout-length band: median of its syllables' / bouts' values (all its
-#      recordings in that batch pooled); recording-level features: mean over its recordings
+#      recordings in that batch pooled; for 0/1 columns such as `f_is_wave`: the % of its bouts
+#      with 1); recording-level features: mean over its recordings
 #   2. per band: mean over animals of batch B − mean over animals of batch A (paired: mean over
 #      mice of their own B − A), bands averaged with weight nA·nB/(nA+nB) (paired: n mice)
 #   3. p: permutation test over animals (unpaired: batch labels shuffled across animals; paired:
@@ -272,7 +273,7 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
         for ((side, k, u), v) in vals
             C = side == 1 ? A : B
             haskey(C, k) || (C[k] = Dict{Any,Float64}())
-            C[k][u] = level == "recording" ? mean(v) : median(v)
+            C[k][u] = level == "recording" ? mean(v) : f in PROPORTION_FEATURES ? 100 * mean(v) : median(v)
             push!(units, (level=level, feature=String(f), batch=side == 1 ? String(label_a) : String(label_b),
                           unit=string(u), band=matched ? length_bin_label(k, edges; integer=length_by === :n_syllables) : "all",
                           value=C[k][u], n=length(v)))
