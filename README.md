@@ -139,9 +139,12 @@ from held-out animals and recording setups. Set them with `FeatureParams`.
   alongside raw features. For each outcome, fit linear slopes on finite QC-passing
   rows after subtracting each recording's means from outcome and predictors. Predictors
   are SNR in dB, absolute sweep and arch in kHz, and log duration in ms. Subtract
-  `(predictors − pooled medians) ⋅ slopes` from the raw outcome, retaining recording
-  offsets. `quality_fits.csv` reports sample counts, reference values, slopes and fit
-  status. Insufficient residual degrees of freedom or deficient rank give NaN.
+  `(predictors − pooled medians) ⋅ slopes` on the fitted scale, retaining recording
+  offsets. Fit positive jitter and shimmer as log percentages and convert back with
+  exp. Zero percentages stay in the raw data and have no log-adjusted value. HNR
+  stays in dB. `quality_fits.csv` reports response scales, counts, reference values,
+  slopes and fit status. Insufficient degrees of freedom, negligible within-recording
+  variation or collinear predictors give NaN.
   Use this as a sensitivity analysis. SNR and FM can themselves carry group effects,
   adjusted values can leave the raw range, and intervals condition on the fitted slopes.
   Enabling this option also adds three outcomes to the default FDR family.

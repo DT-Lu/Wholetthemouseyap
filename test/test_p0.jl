@@ -65,9 +65,9 @@ end
     for fi in 1:2, i in 1:30
         snr = 5fi + randn(rng)
         sweep, arch, dur = randn(rng), randn(rng), 10 + rand(rng)
-        y = 20 + 3fi + 0.2snr - 0.4abs(sweep) + 0.1abs(arch) + log(dur)
+        y = 3fi + 0.2snr - 0.4abs(sweep) + 0.1abs(arch) + log(dur)
         push!(rows, (file_index=fi, snr_db=snr, sweep_khz=sweep, arch_khz=arch, duration_ms=dur,
-                     qc_pass=i != 1, jitter_rap_pct=y, shimmer_apq3_pct=y+1, hnr_db=y-1))
+                     qc_pass=i != 1, jitter_rap_pct=exp(y-11), shimmer_apq3_pct=exp(y-10), hnr_db=y-1))
     end
     adj, fits = adjust_quality(rows)
     @test all(r -> r.fitted && r.n == 58 && r.snr_slope ≈ 0.2 && r.abs_sweep_slope ≈ -0.4, fits)
@@ -75,6 +75,14 @@ end
     @test adj[2].jitter_rap_pct == rows[2].jitter_rap_pct
     @test adj[2].jitter_rap_pct_adj ≈ adj[30].jitter_rap_pct_adj
     @test adj[32].hnr_db_adj - adj[2].hnr_db_adj ≈ 3
+    @test adj[32].jitter_rap_pct_adj / adj[2].jitter_rap_pct_adj ≈ exp(3)
+    flat = [merge(r, (duration_ms=30 + 1e-11randn(rng),)) for r in rows]
+    @test all(r -> r.status == "no_within_recording_variation", last(adjust_quality(flat)))
+    dependent = [merge(r, (sweep_khz=abs(r.arch_khz),)) for r in rows]
+    @test all(r -> r.status == "collinear_predictors", last(adjust_quality(dependent)))
+    rows[2] = merge(rows[2], (jitter_rap_pct=0.0,))
+    zero = first(adjust_quality(rows))[2]
+    @test zero.jitter_rap_pct == 0 && isnan(zero.jitter_rap_pct_adj) && isfinite(zero.hnr_db_adj)
     @test !hasproperty(rows[2], :hnr_db_adj)
     bad, fits = adjust_quality(fill(rows[2], 10))
     @test all(r -> !r.fitted, fits) && all(r -> isnan(r.hnr_db_adj), bad)
