@@ -20,6 +20,7 @@ discrimination for mouse USVs, in Julia.
   src/annotations.jl            recording sources: audio + syllable / bout annotations (.jld, X_bouts.jld)
   scripts/bouts_from_jld.jl     bout segmentation of annotated syllables (+ features from .h5)
   run_bouts.bat                 Windows: double-click → select .jld / .h5 files → bouts
+  src/normalization.jl          pitch ratios and optional voice-quality adjustment
   src/batches.jl                two batches of recordings: animal-level permutation test + FDR
   scripts/compare_batches.jl    compare two batches, plot, list significant changes
   run_compare_batches.bat       Windows: double-click → select batch A, batch B → comparison
@@ -114,12 +115,56 @@ Two cautions:
 - Options: `compare_files(...; length_by=:duration_s, length_bins=(0, 0.5, 1, 2, 4))` bands by
   duration in seconds; `length_bins=nothing` turns matching off.
 
+## Acoustic quality and normalization
+
+Keep a zero-call recording in rate comparisons. Its rates are zero for a known positive
+recording duration. An annotation without audio still supplies timing, but its acoustic
+values and rates requiring a recording duration are unavailable. WAV input uses the
+selected 1-based channel (default 1), so opposite-polarity channels cannot cancel.
+
+For each syllable, `syllables.csv` records `n_valid_frames`, `n_total_frames`,
+`valid_frame_fraction`, `longest_ridge_run_ms`, `n_valid_triplets`, `qc_pass` and
+`qc_reason`. The defaults require five valid frames, at least 50% coverage and a
+continuous ridge for 1 ms (consecutive frame count × hop duration, with no jump
+over 8 kHz). A failed syllable retains its timing and count. Its acoustic estimates
+are NaN. Compare `n_qc_pass` with `n_syllables` in `files.csv` by group. Calibrate
+these provisional thresholds on annotated noise, quiet calls, sweeps and jumps
+from held-out animals and recording setups. Set them with `FeatureParams`.
+
+* `f_dev_rec_cents` and `f_dev_band_cents` give signed relative pitch as
+  `1200 * log2(f_mean_khz / median_khz)`. References are the recording median and
+  the recording's median within the same bout-length band. Absolute kHz and existing
+  percent deviations remain available. Sweep and arch keep their sign and kHz units.
+* `--adjust-quality` adds `jitter_rap_pct_adj`, `shimmer_apq3_pct_adj` and `hnr_db_adj`
+  alongside raw features. For each outcome, fit linear slopes on finite QC-passing
+  rows after subtracting each recording's means from outcome and predictors. Predictors
+  are SNR in dB, absolute sweep and arch in kHz, and log duration in ms. Subtract
+  `(predictors − pooled medians) ⋅ slopes` from the raw outcome, retaining recording
+  offsets. `quality_fits.csv` reports sample counts, reference values, slopes and fit
+  status. Insufficient residual degrees of freedom or deficient rank give NaN.
+  Use this as a sensitivity analysis. SNR and FM can themselves carry group effects,
+  adjusted values can leave the raw range, and intervals condition on the fitted slopes.
+  Enabling this option also adds three outcomes to the default FDR family.
+* `--wave-band=1.1,3.0` is an example of a prespecified search interval in Hz. The
+  default uses each bout's own range. `*_wave_search_min_hz` and `*_wave_search_max_hz`
+  record that native support. A bout must cover the entire requested band to enter
+  the denominator. `files.csv` includes the requested limits and counts of tested and
+  detected bouts. A common grid cannot equalize power or rule out autocorrelated noise.
+  The shuffle test measures evidence against random order.
+
+```julia
+pp = PipelineParams(adjust_quality=true, wave_band_hz=(1.1, 3.0),
+                    feature=FeatureParams(min_valid_fraction=0.5, min_ridge_run_ms=1.0))
+a, b, label_a, label_b = read_batch_manifest("manifest.csv")
+table, units, results, syl, bts, info = compare_batches(a, b; label_a, label_b, pp, outdir="out")
+```
+
 ## Comparing two batches of recordings
 
 Two groups of recordings (control vs treated, day 1 vs day 7, …), several files each.
 
 1. Double-click `run_compare_batches.bat` and select all recordings of batch **A**, then all of
-   batch **B** (every recording then counts as its own animal), **or**
+   batch **B** (descriptive recording summaries), **or**
 2. write a `manifest.csv` and run `julia --project=. scripts/compare_batches.jl manifest.csv [outdir]`:
 
    | path | batch | mouse_id | channel |
@@ -127,34 +172,48 @@ Two groups of recordings (control vs treated, day 1 vs day 7, …), several file
    | day1/m1.h5 | control | m1 | 1 |
    | day1/m2.h5 | control | m2 | 1 |
    | day7/m1.h5 | treated | m1 | 1 |
+   | day7/m2.h5 | treated | m2 | 1 |
 
    `path` is relative to the manifest's folder; any of `X.h5` / `X.wav` / `X.jld` works and the
    annotations next to it are used as everywhere else. The first label in the file is A.
-   `mouse_id` and `channel` are optional. Also: `--a=a1.h5,a2.h5 --b=b1.h5,b2.h5`, `--fdr=0.05`,
-   `--channel=1`, `--label-a=…`, `--label-b=…`.
+   Supply a globally unique `mouse_id` on every row for animal inference. IDs are
+   trimmed and read as text, preserving `01` and `1` as distinct values. Import IDs
+   as text in downstream software too. A recording can occur only once in this
+   comparison, including aliases via companion JLD files or different mic channels.
+   Optional `technical_batch` records a day or equipment ID in `batch_id` (default 1).
+   The `batch` column labels the experimental group. No automatic batch centering
+   is applied. `batch_center` rejects complete confounding with group.
 
-In Julia: `table, units, = compare_batches(files_a, files_b; label_a, label_b, outdir)` with
-files as paths or `(path=…, mouse_id=…, channel=…)`, then `significant_changes(table)`.
+   Without an ID column, including `--a=a1.h5,a2.h5 --b=b1.h5,b2.h5`, the design is
+   `recording`. Results are descriptive, with no animal-level p, q, CI or standardized
+   effect. Options include `--channel=1`, `--fdr=0.05`, `--seed=1`, `--design=auto`,
+   `--adjust-quality` and `--wave-band=low,high`.
 
-**What is compared.** The unit is the **animal**, never the syllable or the bout: 5000
-syllables from 4 mice are 4 observations, and treating them as 5000 makes everything
-"significant".
+**What is compared**
 
-1. Per animal and feature: the median over its syllables (or bouts) **within each bout-length
-   band**, as in the two-recording comparison (syllable deviation features use the band-median
-   versions `f_abs_dev_band_pct`, `level_abs_dev_band_db`). Recording-level rates
-   (`syllables_per_min`, `bouts_per_min`) and the length features themselves (`n_syllables`,
-   `duration_s`) are compared over all bouts, so a change in bout length shows up there.
-2. Per band: B − A of the animal values; bands are averaged with weights n_A·n_B/(n_A+n_B).
-   A band present in one batch only is not compared (shown faded in the plot).
-3. **Design.** Without `mouse_id`, or with different mice in the two batches: *unpaired*,
-   p from shuffling the batch labels across animals. With the same mice in both batches:
-   *paired*, each mouse against itself, p from flipping the sign of each mouse's difference
-   (mice in one batch only are left out, with a warning). Pairing removes the mouse-to-mouse
-   offset, which is usually the largest source of variance in USV features.
-4. Effect size: Hedges' g (paired: Cohen's dz), with a bootstrap CI over animals; the
-   difference has a bootstrap CI too.
-5. All features together: Benjamini–Hochberg q; **significant = q ≤ fdr** (default 0.05).
+1. Pool each animal's recordings in a group. Use within-band medians for syllable
+   and bout features and the mean of recording rates for that animal. Length features
+   use all bouts. Deviation features use the recording's band median.
+2. With disjoint IDs, shuffle labels across animals. Average shared band differences
+   with weights n_A·n_B/(n_A+n_B). With identical ID sets, average each animal's
+   differences over its own shared bands, give each animal equal weight and flip
+   signs at animal level. Partial overlap requires explicit `--design=paired` to
+   compare only shared animals. `--design=unpaired` rejects overlapping IDs.
+3. For `f_is_wave` and `level_is_wave`, match tested bout counts by sampling without
+   replacement before testing percentages. Use the smaller count in each animal-band
+   pair, or the smallest across contributing animals in each unpaired band. This
+   avoids exchanging percentages with unequal denominators. The subset is fixed
+   for the test and bootstrap. Prespecify the seed and check sensitivity to it.
+   Severe imbalance can cost substantial power. Correlated bouts and session
+   effects still require design-specific validation.
+4. Bootstrap animals for the difference and standardized effect. The legacy
+   `hedges_g` column holds Hedges' g for independent animals and Cohen's dz for
+   pairs, identified by `effect_type`. A missing standardized effect in any required
+   band suppresses the pooled standardized effect. Fewer than two contributors per
+   side give descriptive estimates only. Intervals require at least 20 valid draws
+   and 95% valid resamples.
+5. Apply Benjamini–Hochberg to finite p-values across features. A row is significant
+   when q ≤ fdr (default 0.05).
 
 **How many animals.** With few animals the permutation test cannot give a small p, however
 large the effect: `p_min` (in the table and printed) is the smallest p the design can reach.
@@ -172,17 +231,21 @@ With ~30 features under FDR, one change alone needs p ≲ 0.05/30 ≈ 0.0016 (ab
 unpaired, 10–11 mice paired); several changes together pass at larger p. Below that, read the
 effect sizes and their CIs, not the significance flag; the script says so when it applies.
 
-**Outputs** (in `outdir`; default `compare_batches_out` next to the manifest, next to the
-first A file with the file selector, or in the current folder with `--a`/`--b`):
-`syllables.csv`, `bouts.csv`, `files.csv` (+ `batch`, `unit`; `plot_bouts.jl` works on the
-folder), `batch_compare.csv` (level, feature, design, matched, mean_a, mean_b, diff, ci_lo, ci_hi,
-hedges_g, g_lo, g_hi, p, p_min, exact, units_a, units_b, q, significant), `batch_units.csv`
-(one value per animal, band and feature: what the test saw), and
+**Outputs** go to `outdir`. The default is `compare_batches_out` next to the manifest
+or first selected A file, or in the current folder with `--a` and `--b`.
 
-- `plots/batch_effects.png`: Hedges' g with its CI for every feature; red = significant,
-  hollow = untestable with these animals (p_min > fdr).
-- `plots/batch_significant.png`: for each significant feature (or the 6 smallest p when none),
-  one dot per animal and band, bars at the batch means, lines joining the same mouse.
+The recording, syllable and bout tables retain IDs and a common `file_index`.
+`batch_compare.csv` gives group means, B − A, standardized effects, intervals,
+p, q, `bootstrap_valid_fraction`, `enrolled_a/b` (input units), `eligible_a/b`
+(finite data in a usable band) and `units_a/b` (actual contributors).
+`batch_units.csv` gives the per-unit values, inclusion flag, weight, band counts,
+original `raw_hits/raw_n` and used `hits/n` for wave percentages. Per-group weights
+sum to one for a compared feature.
+
+`plots/batch_effects.png` shows available standardized effects.
+`plots/batch_significant.png` shows contributing units for significant features,
+the smallest p-values when none pass, or descriptive differences when no test is
+available. Lines join the same mouse. Use `significant_changes(table)` in Julia.
 
 ## Bouts for a set of recordings
 
@@ -431,7 +494,7 @@ recording, including those outside annotated bouts):
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
 | drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ `wave_alpha`, default 0.05, recorded in `files.csv`); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
 | is there a rhythm? | `*_wave_amp_*`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
-| is this bout sinusoidal? | `*_is_wave` | 1 = `*_wave_p` ≤ `wave_alpha`, 0 = tested and not (an exact straight line counts as 0), NaN = too short to test. Its mean is the share of sinusoidal bouts: per recording in `files.csv` (`*_wave_bouts_pct` of `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` |
+| is this bout sinusoidal? | `*_is_wave` | 1 = `*_wave_p` ≤ `wave_alpha`, 0 = tested and not (an exact straight line counts as 0), NaN = untested (including insufficient frequency coverage). Its mean is the share of sinusoidal bouts: per recording in `files.csv` (`*_wave_bouts_pct` of `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` |
 | how fast is the wave? | `*_wave_hz` | cycles per second, **only for significant waves** (NaN otherwise: the best period of a noise wave means nothing). The search runs from 2 cycles per bout to 1 cycle per 3 syllable intervals, so the possible rates depend on bout duration and syllable rate: compare within length bands, and check `syllable_rate_hz` too (syllables per cycle = `syllable_rate_hz` / `*_wave_hz`). An up-down zigzag every syllable is faster than this range: it shows as a negative `*_neighbour_corr`, not as a wave |
 
 Notes:

@@ -146,7 +146,7 @@ function bout_table(events::AbstractVector{USVEvent}, ids::AbstractVector{Int}; 
                      duration_s=span, syllable_rate_hz=length(ev) / span,
                      mean_syll_dur_ms=1000nanmean(durs),
                      mean_isi_ms=1000nanmean(g),
-                     cv_isi=length(g) < 2 ? NaN : std(g) / mean(g),
+                     cv_isi=length(g) < 2 || minimum(g) < 0 || mean(g) <= 0 ? NaN : std(g) / mean(g),
                      duty_cycle=span > 0 ? active_duration(ev, on[j], off[j]) / span : NaN,
                      ibi_before_s=j == 1 ? NaN : on[j] - off[j-1],
                      ibi_after_s=j == length(bs) ? NaN : on[j+1] - off[j]))

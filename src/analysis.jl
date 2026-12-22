@@ -16,6 +16,8 @@ Base.@kwdef struct PipelineParams
     detect::DetectParams = DetectParams()
     feature::FeatureParams = FeatureParams()
     isi_default::Float64 = 0.25        # s, used when the ISI histogram is not bimodal
+    adjust_quality::Bool = false
+    wave_band_hz::Union{Nothing,Tuple{Float64,Float64}} = nothing
     wave_alpha::Float64 = 0.05         # a bout's wave counts (and sets the trend) when wave_p ≤ this;
                                        # written to files.csv so plot_bouts.jl uses the same value
 end
@@ -72,10 +74,13 @@ function process_recording(src::RecordingSource; channel::Int=1, pp::PipelinePar
     if x !== nothing
         ffloor = noise_floor(x, fs, pp.feature.spec)
         for (i, e) in enumerate(events)
-            e.offset <= rec_s && (feats[i] = syllable_features(x, fs, e; fp=pp.feature, floor=ffloor))
+            feats[i] = 0 <= e.onset < e.offset <= rec_s ?
+                syllable_features(x, fs, e; fp=pp.feature, floor=ffloor) :
+                merge(_NAN_FEATURES, (qc_reason="outside_recording",))
         end
     end
-    meta = merge(meta, (recording_s=rec_s,
+    low, high = something(pp.wave_band_hz, (NaN, NaN))
+    meta = merge(meta, (recording_s=rec_s, wave_band_min_hz=low, wave_band_max_hz=high,
                         syllable_source=src.jld === nothing ? "detected" : "annotated",
                         bout_source=src.bouts === nothing ? "isi" : "annotated",
                         audio=something(src.audio, ""), jld=something(src.jld, ""),
@@ -113,12 +118,25 @@ Missing metadata is filled in: `file` (recording name), `channel` (default `chan
 `threshold` (s) fixes the ISI bout threshold instead of choosing it from the data.
 """
 function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, outdir=nothing,
+                   allow_multiple_channels::Bool=true,
                    pp::PipelineParams=PipelineParams())
+    if pp.wave_band_hz !== nothing
+        _check_wave_band(pp.wave_band_hz)
+    end
     entries = if all(f -> f isa AbstractString, files)
         [(s, (;)) for s in recording_sources(files)]
     else
         [(only(recording_sources([f isa AbstractString ? f : f.path])),
           f isa AbstractString ? (;) : f) for f in files]
+    end
+    # Resolve companion paths before checking identity. A WAV and its JLD are one source.
+    seen = Set{Tuple{String,Int}}()
+    for (src, r) in entries
+        path = realpath(something(src.audio, src.jld))
+        ch = src.audio === nothing ? 0 : get(r, :channel, channel)
+        key = (path, allow_multiple_channels ? ch : 0)
+        key in seen && throw(ArgumentError("duplicate recording: $path (channel $ch)"))
+        push!(seen, key)
     end
     results = FileResult[]
     for (i, (src, r)) in enumerate(entries)
@@ -134,8 +152,13 @@ function run_files(files::AbstractVector; channel::Int=1, threshold=nothing, out
     end
     syl, bts, info = assemble_tables(results; pp, threshold)
     syl = band_deviation(syl, bts)
+    if pp.adjust_quality
+        syl, fits = adjust_quality(syl)
+        info = merge(info, (quality_fits=fits,))
+    end
     if outdir !== nothing
         mkpath(outdir)
+        pp.adjust_quality && CSV.write(joinpath(outdir, "quality_fits.csv"), info.quality_fits)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
         CSV.write(joinpath(outdir, "bouts.csv"), bts)
         CSV.write(joinpath(outdir, "files.csv"), file_table(results, syl, bts; threshold_s=info.threshold_s,
@@ -158,16 +181,19 @@ function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN
         m = r.meta
         nb = count(b -> b.file_index == fi, bts)
         nout = count(s -> s.file_index == fi && s.bout == 0, syl)
-        fr = freq_deviation([f.f_mean_khz for f in r.features], zeros(Int, length(r.features))).rec
+        fr = freq_deviation(_frequencies(r.features), zeros(Int, length(r.features))).rec
         lr = level_deviation(_levels(r.features), zeros(Int, length(r.features))).rec
-        push!(rows, merge((file=m.file, file_index=fi, syllable_source=m.syllable_source, bout_source=m.bout_source,
+        push!(rows, merge((file=m.file, file_index=fi, mouse_id=get(m, :mouse_id, fi),
+                     batch_id=get(m, :batch_id, 1), n_qc_pass=count(f -> get(f, :qc_pass, false), r.features),
+                     syllable_source=m.syllable_source, bout_source=m.bout_source,
                      audio=m.audio, jld=m.jld, bouts_jld=m.bouts_jld,
                      channel=m.audio == "" ? 0 : m.channel, recording_s=m.recording_s,
                      n_syllables=length(r.events), n_bouts=nb, n_outside_bouts=nout,
                      syllables_per_min=60length(r.events) / m.recording_s,
                      bouts_per_min=60nb / m.recording_s,
                      bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN,
-                     wave_alpha=Float64(wave_alpha)), fr, lr, _wave_share(bts, fi)))
+                     wave_alpha=Float64(wave_alpha), wave_band_min_hz=get(m, :wave_band_min_hz, NaN),
+                     wave_band_max_hz=get(m, :wave_band_max_hz, NaN)), fr, lr, _wave_share(bts, fi)))
     end
     return rows
 end
@@ -184,8 +210,8 @@ function _wave_share(bts, fi)
         c = Symbol(p, "_is_wave")
         v = [Float64(getproperty(b, c)) for b in bts if b.file_index == fi && hasproperty(b, c) &&
              getproperty(b, c) isa Real && isfinite(getproperty(b, c))]
-        out = merge(out, NamedTuple{(Symbol(p, "_wave_bouts_pct"), Symbol(p, "_wave_tested_bouts"))}(
-                    (isempty(v) ? NaN : 100 * mean(v), length(v))))
+        names = (Symbol(p, "_wave_bouts_pct"), Symbol(p, "_wave_tested_bouts"), Symbol(p, "_wave_detected_bouts"))
+        out = merge(out, NamedTuple{names}((isempty(v) ? NaN : 100 * mean(v), length(v), count(==(1), v))))
     end
     return out
 end
@@ -194,6 +220,7 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope
     :bandwidth_khz, :f_min_khz, :f_max_khz, :jitter_rap_pct, :shimmer_apq3_pct,
     :hnr_db, :harmonic_ratio_db, :ridge_spread_khz, :flatness, :snr_db, :f_abs_dev_pct,
     :level_abs_dev_db)
+_default_features(pp) = pp.adjust_quality ? (COMPARE_SYLLABLE_FEATURES..., ADJUSTED_QUALITY...) : COMPARE_SYLLABLE_FEATURES
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
     :cv_isi, :duty_cycle, :ibi_before_s,
     :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s, :f_is_wave, :f_wave_hz,
@@ -332,7 +359,8 @@ function band_deviation(rows::AbstractVector, bouts::AbstractVector; edges=BOUT_
         k = keys_[i]
         fr, lr = get(rf, k, NaN), get(rl, k, NaN)
         df, dl = val(r, :f_mean_khz) - fr, val(r, :snr_db) - lr
-        out[i] = merge(r, (f_band_median_khz=fr, f_dev_from_band_khz=df, f_abs_dev_band_pct=100abs(df) / fr,
+        out[i] = merge(r, (f_band_median_khz=fr, f_dev_from_band_khz=df,
+                           f_dev_band_cents=_cents(val(r, :f_mean_khz), fr), f_abs_dev_band_pct=100abs(df) / fr,
                            level_band_median_db=lr, level_dev_from_band_db=dl, level_abs_dev_band_db=abs(dl)))
     end
     return out
@@ -349,7 +377,7 @@ X.jld, X_bouts.jld): syllables come from X.jld when it exists (no detection), el
 detected with the same settings; bouts come from X_bouts.jld when it exists, else from one
 ISI threshold shared by the sides without bout annotations. For each feature, the result row holds:
 the medians of A and B, the signed difference `diff = median(B) − median(A)`, a 95%
-bootstrap CI (resampling syllables / bouts within each file), Cliff's delta and the counts.
+bootstrap CI (resampling whole bouts within each file), Cliff's delta and the counts.
 Call rate (syllables per minute) and the bout count are added as single-value rows.
 
 Bout and syllable features are compared within **bouts of similar length** only. Bouts are put
@@ -375,7 +403,7 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                        channel_b::Int=channel,
                        label_a::AbstractString=only(recording_sources([file_a])).name,
                        label_b::AbstractString=only(recording_sources([file_b])).name,
-                       features=COMPARE_SYLLABLE_FEATURES, bout_features=COMPARE_BOUT_FEATURES,
+                       features=nothing, bout_features=COMPARE_BOUT_FEATURES,
                        length_by::Symbol=:n_syllables, length_bins=BOUT_LENGTH_BINS,
                        outdir=nothing, nboot::Int=5000, seed::Int=1,
                        pp::PipelineParams=PipelineParams())
@@ -386,6 +414,7 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     end
     files = [(path=String(file_a), channel=channel, mouse_id=1, group=String(label_a)),
              (path=String(file_b), channel=channel_b, mouse_id=2, group=String(label_b))]
+    features === nothing && (features = _default_features(pp))
     results, syl, bts, info = run_files(files; outdir, pp)
     rng = Xoshiro(seed)
     table = NamedTuple[]
@@ -396,7 +425,7 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
     nbouts(rs) = level_of(rs) == "syllable" ? length(unique(r.bout for r in rs if r.bout != 0)) : length(rs)
     level_of(rs) = isempty(rs) ? "" : hasproperty(first(rs), :syllable) ? "syllable" : "bout"
     function addrow(level, rows, f)
-        hasf(r) = haskey(r, f) && getproperty(r, f) isa Real && !isnan(getproperty(r, f))
+        hasf(r) = haskey(r, f) && getproperty(r, f) isa Real && isfinite(getproperty(r, f))
         sel(m) = [r for r in rows if r.mouse_id == m && hasf(r)]
         ra_, rb_ = sel(1), sel(2)
         match = length_bins !== nothing && !(level == "bout" && f in LENGTH_FEATURES)
@@ -430,15 +459,25 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
             return
         end
         cen(x) = f in PROPORTION_FEATURES ? 100 * mean(x) : median(x)
-        boots = [cen(rand(rng, vb, length(vb))) - cen(rand(rng, va, length(va))) for _ in 1:nboot]
+        if level == "syllable"
+            # Keep within-bout dependence even without length matching. Each outside
+            # annotation (bout 0) is a singleton, as it has no known cluster.
+            clusters(rs) = [r.bout == 0 ? -i : r.bout for (i, r) in enumerate(rs)]
+            m = length_matched_difference(va, ones(length(va)), vb, ones(length(vb));
+                edges=(1,), ca=clusters(ra_), cb=clusters(rb_), rng, nboot, percent=f in PROPORTION_FEATURES)
+            ci_lo, ci_hi = m.ci_lo, m.ci_hi
+        else
+            boots = [cen(rand(rng, vb, length(vb))) - cen(rand(rng, va, length(va))) for _ in 1:nboot]
+            ci_lo, ci_hi = quantile(boots, (0.025, 0.975))
+        end
         push!(table, (level=level, feature=String(f), matched="", median_a=cen(va), median_b=cen(vb),
-                      diff=cen(vb) - cen(va), ci_lo=quantile(boots, 0.025),
-                      ci_hi=quantile(boots, 0.975), cliffs_delta=cliffs_delta(va, vb),
+                      diff=cen(vb) - cen(va), ci_lo=ci_lo,
+                      ci_hi=ci_hi, cliffs_delta=cliffs_delta(va, vb),
                       n_a=length(va), n_b=length(vb), bouts_a=nbouts(ra_), bouts_b=nbouts(rb_)))
     end
     ra, rb = results
     nb(r) = count(b -> b.mouse_id == r.meta.mouse_id, bts)
-    frec(r) = freq_deviation([f.f_mean_khz for f in r.features], zeros(Int, length(r.features))).rec
+    frec(r) = freq_deviation(_frequencies(r.features), zeros(Int, length(r.features))).rec
     lrec(r) = level_deviation(_levels(r.features), zeros(Int, length(r.features))).rec
     for (name, fa, fb) in (("syllables_per_min", 60length(ra.events) / ra.meta.recording_s,
                                                   60length(rb.events) / rb.meta.recording_s),
@@ -546,6 +585,7 @@ function level_deviation(L::AbstractVector{<:Real}, ids::AbstractVector{Int})
     return (ref=ref, dev=dev, bout=bout, rec=rec)
 end
 
+_frequencies(features) = Float64[f.f_mean_khz for f in features]
 _levels(features) = Float64[get(f, :snr_db, NaN) for f in features]
 
 """
@@ -568,13 +608,13 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
         ids = bout_ids(r, thr)
         meta = merge(r.meta, (file_index=fi,))
         g = isis(r.events)
-        fstat = freq_deviation([f.f_mean_khz for f in r.features], ids)
+        fstat = freq_deviation(_frequencies(r.features), ids)
         lstat = level_deviation(_levels(r.features), ids)
         for (i, (e, f)) in enumerate(zip(r.events, r.features))
             push!(syl, merge(meta, (syllable=i, bout=ids[i], onset_s=e.onset, offset_s=e.offset,
                                     duration_ms=1000 * (e.offset - e.onset),
                                     isi_before_ms=i == 1 ? NaN : 1000g[i-1]), f,
-                             (f_dev_from_rec_khz=fstat.dev[i], f_abs_dev_pct=fstat.abs_pct[i],
+                             (f_dev_from_rec_khz=fstat.dev[i], f_dev_rec_cents=_cents(f.f_mean_khz, fstat.ref), f_abs_dev_pct=fstat.abs_pct[i],
                               level_dev_from_rec_db=lstat.dev[i], level_abs_dev_db=abs(lstat.dev[i]))))
         end
         nout = count(==(0), ids)
@@ -585,9 +625,9 @@ function assemble_tables(results::Vector{FileResult}; pp::PipelineParams=Pipelin
             idx = findall(==(b.bout), ids)
             on = [r.events[i].onset for i in idx]
             seq = _dynamics_columns([r.features[i].f_mean_khz for i in idx], on; prefix="f", unit="khz",
-                                    wave_alpha=pp.wave_alpha)
+                                    wave_alpha=pp.wave_alpha, wave_band=pp.wave_band_hz)
             lseq = _dynamics_columns(_levels(r.features[idx]), on; prefix="level", unit="db", positive=false,
-                                     wave_alpha=pp.wave_alpha)
+                                     wave_alpha=pp.wave_alpha, wave_band=pp.wave_band_hz)
             push!(bts, merge(meta, b, get(fstat.bout, b.bout, _NAN_BOUT_FREQ), seq,
                              get(lstat.bout, b.bout, _NAN_BOUT_LEVEL), lseq))
         end
@@ -603,11 +643,18 @@ Only valid when batches are crossed with the groups you compare; otherwise it re
 the effect you are looking for.
 """
 function batch_center(rows::AbstractVector, features; batch::Symbol=:batch_id)
-    out = collect(rows)
+    if !isempty(rows) && all(r -> hasproperty(r, :group), rows)
+        groups = unique(r.group for r in rows)
+        if length(groups) > 1 && all(b -> length(unique(r.group for r in rows if getproperty(r, batch) == b)) == 1,
+                                    unique(getproperty.(rows, batch)))
+            throw(ArgumentError("batch is confounded with group; centering would remove condition differences"))
+        end
+    end
+    out = NamedTuple[r for r in rows]
     for f in features
         for b in unique(getproperty.(rows, batch))
             idx = findall(r -> getproperty(r, batch) == b, out)
-            vals = filter(!isnan, [getproperty(out[i], f) for i in idx])
+            vals = filter(isfinite, [getproperty(out[i], f) for i in idx])
             isempty(vals) && continue
             m = median(vals)
             for i in idx
@@ -628,8 +675,11 @@ of one mouse are not independent). Also returns Hedges' g on animal medians.
 """
 function compare_groups(rows::AbstractVector, feature::Symbol; group::Symbol=:group, a, b,
                         cluster::Symbol=:mouse_id, nboot::Int=5000, seed::Int=1)
+    members(g) = Set(getproperty(r, cluster) for r in rows if getproperty(r, group) == g)
+    isdisjoint(members(a), members(b)) ||
+        throw(ArgumentError("compare_groups requires independent animals; use compare_batches for paired data"))
     animal_meds(g) = begin
-        sub = filter(r -> getproperty(r, group) == g && !isnan(getproperty(r, feature)), rows)
+        sub = filter(r -> getproperty(r, group) == g && isfinite(getproperty(r, feature)), rows)
         ids = unique(getproperty.(sub, cluster))
         [median([getproperty(r, feature) for r in sub if getproperty(r, cluster) == id]) for id in ids]
     end
@@ -642,7 +692,7 @@ function compare_groups(rows::AbstractVector, feature::Symbol; group::Symbol=:gr
     sp = sqrt(((length(ma) - 1) * var(ma) + (length(mb) - 1) * var(mb)) / (length(ma) + length(mb) - 2))
     J = 1 - 3 / (4 * (length(ma) + length(mb)) - 9)
     return (feature=feature, diff=d, ci_lo=quantile(boots, 0.025), ci_hi=quantile(boots, 0.975),
-            hedges_g=J * d / sp, n_a=length(ma), n_b=length(mb))
+            hedges_g=sp > 0 ? J * d / sp : NaN, n_a=length(ma), n_b=length(mb))
 end
 
 """
@@ -650,12 +700,20 @@ end
 
 Re-read each file and build one `BoutSample` per bout for the embedding model, plus the
 file's log noise floor (for `channel_correct(...; mode=:noise_floor)`). `mouse_id` and
-`batch_id` must be integers (or map them before calling).
+`batch_id` are mapped to integer labels in order of first appearance when needed.
 """
 function bout_samples(results::Vector{FileResult}, thr::Real; sp::SpecParams=SpecParams(),
                       nbins::Int=64, min_frames::Int=8)
     samples = BoutSample[]
     refs = Vector{Float32}[]
+    # The model expects integers. Preserve integer labels and encode string IDs consistently.
+    function labels(values)
+        ids = unique(values)
+        return all(x -> x isa Integer, ids) ? Dict(u => Int(u) for u in ids) :
+               Dict(u => i for (i, u) in enumerate(ids))
+    end
+    mice = labels([r.meta.mouse_id for r in results])
+    batches = labels([r.meta.batch_id for r in results])
     for r in results
         isempty(r.events) && continue
         audio = get(r.meta, :audio, r.meta.path)
@@ -666,7 +724,7 @@ function bout_samples(results::Vector{FileResult}, thr::Real; sp::SpecParams=Spe
         for b in filter(!=(0), unique(ids))
             X = bout_logspec(x, fs, r.events[ids .== b]; sp, nbins)
             size(X, 2) < min_frames && continue
-            push!(samples, BoutSample(X, r.meta.mouse_id, r.meta.batch_id))
+            push!(samples, BoutSample(X, mice[r.meta.mouse_id], batches[r.meta.batch_id]))
             push!(refs, ref)
         end
     end

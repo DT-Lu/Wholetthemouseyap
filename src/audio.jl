@@ -5,14 +5,15 @@
 
 Read one recording as a mono signal.
   * `.h5`  WaveSurfer file: analog input `channel` (1-based), scaled to volts.
-  * `.wav` mixed down to mono (`channel` ignored).
+  * `.wav` one input channel (1-based).
 """
 function load_audio(path::AbstractString; channel::Int=1)
     if lowercase(splitext(path)[2]) in (".h5", ".hdf5")
         return load_wavesurfer(path; channel)
     end
     y, fs = wavread(path)
-    x = size(y, 2) == 1 ? vec(Float64.(y)) : vec(mean(Float64.(y); dims=2))
+    1 <= channel <= size(y, 2) || throw(ArgumentError("$path: WAV has $(size(y, 2)) channels, requested $channel"))
+    x = Float64.(y[:, channel])
     return x, Float64(fs)
 end
 

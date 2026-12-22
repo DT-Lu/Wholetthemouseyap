@@ -32,11 +32,15 @@ Base.@kwdef struct FeatureParams
     harm_halfwidth::Int = 2          # ± bins summed around f and 2f
     hnr_cap_db::Float64 = 40.0
     min_valid_frames::Int = 5
+    min_valid_fraction::Float64 = 0.5
+    min_ridge_run_ms::Float64 = 1.0
 end
 
-const _NAN_FEATURES = (n_valid_frames=0, snr_db=NaN, f_mean_khz=NaN, f_min_khz=NaN,
+const _NAN_FEATURES = (n_valid_frames=0, n_total_frames=0, valid_frame_fraction=NaN,
+    longest_ridge_run_ms=NaN, n_valid_triplets=0, qc_pass=false, qc_reason="no_audio",
+    snr_db=NaN, f_mean_khz=NaN, f_min_khz=NaN,
     f_max_khz=NaN, bandwidth_khz=NaN, c0_khz=NaN, c1_khz=NaN, c2_khz=NaN,
-    center_khz=NaN, sweep_khz=NaN, arch_khz=NaN, slope_khz_per_s=NaN, fit_rmse_khz=NaN, n_jumps=0,
+    center_khz=NaN, sweep_khz=NaN, arch_khz=NaN, slope_khz_per_s=NaN, fit_rmse_khz=NaN, n_jumps=NaN,
     jitter_rap_pct=NaN, shimmer_apq3_pct=NaN, shimmer_local_db=NaN, hnr_db=NaN,
     harmonic_ratio_db=NaN, ridge_spread_khz=NaN, flatness=NaN)
 
@@ -48,6 +52,9 @@ events of the same file (it must be computed with `fp.spec`).
 """
 function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(),
                            floor=noise_floor(x, fs, fp.spec))
+    fp.min_valid_frames >= 3 || throw(ArgumentError("min_valid_frames must be at least 3"))
+    0 <= fp.min_valid_fraction <= 1 || throw(ArgumentError("min_valid_fraction must be in [0, 1]"))
+    fp.min_ridge_run_ms >= 0 || throw(ArgumentError("min_ridge_run_ms must be nonnegative"))
     p = fp.spec
     frames = time_to_frame(ev.onset, fs, p):time_to_frame(ev.offset, fs, p)
     S = spec_frames(x, fs, p, frames)
@@ -99,10 +106,29 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
     end
 
     v = findall(!isnan, f)
-    length(v) < fp.min_valid_frames && return merge(_NAN_FEATURES, (n_valid_frames=length(v),))
-
+    # Isolated noise peaks can easily exceed valid_db in a wide search band.
+    # Count a run only while the ridge remains contiguous in time and frequency.
     fv = f[v]
-    t = length(v) == 1 ? [0.0] : 2 .* (v .- v[1]) ./ (v[end] - v[1]) .- 1
+    adjacent = diff(v) .== 1
+    jump = abs.(diff(fv)) .> fp.jump_khz
+    ok_pair = adjacent .& .!jump
+    longest = run = isempty(v) ? 0 : 1
+    triples = 0
+    for ok in ok_pair
+        run = ok ? run + 1 : 1
+        longest = max(longest, run)
+        triples += run >= 3
+    end
+    run_ms = longest * p.hop * 1000 / fs
+    fraction = length(v) / nt
+    reason = length(v) < fp.min_valid_frames ? "few_frames" :
+             fraction < fp.min_valid_fraction ? "low_coverage" :
+             run_ms < fp.min_ridge_run_ms ? "short_ridge" : "ok"
+    qc = (n_valid_frames=length(v), n_total_frames=nt, valid_frame_fraction=fraction,
+          longest_ridge_run_ms=run_ms, n_valid_triplets=triples, qc_pass=reason == "ok", qc_reason=reason)
+    qc.qc_pass || return merge(_NAN_FEATURES, qc)
+
+    t = 2 .* (v .- v[1]) ./ (v[end] - v[1]) .- 1
     X = hcat(ones(length(t)), t, (3 .* t .^ 2 .- 1) ./ 2)
     coef = X \ fv
     rmse = sqrt(mean(abs2, fv .- X * coef))
@@ -111,8 +137,7 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
     slope = T > 0 ? 2coef[2] / T : NaN
 
     # consecutive valid frames without a jump between them
-    ok_pair = [(v[i+1] == v[i] + 1) && abs(fv[i+1] - fv[i]) <= fp.jump_khz for i in 1:length(v)-1]
-    n_jumps = count(i -> abs(fv[i+1] - fv[i]) > fp.jump_khz, 1:length(v)-1)
+    n_jumps = count(adjacent .& jump)
     Av = A[v]
     jit = Float64[]; shim = Float64[]
     for i in 2:length(v)-1
@@ -124,7 +149,7 @@ function syllable_features(x, fs, ev::USVEvent; fp::FeatureParams=FeatureParams(
     nanmean(z) = isempty(z) ? NaN : mean(z)
     nanmedian(z) = (z2 = filter(!isnan, z); isempty(z2) ? NaN : median(z2))
 
-    return (n_valid_frames=length(v), snr_db=median(snr[v]),
+    return (; qc..., snr_db=median(snr[v]),
             f_mean_khz=mean(fv), f_min_khz=minimum(fv), f_max_khz=maximum(fv),
             bandwidth_khz=maximum(fv) - minimum(fv),
             c0_khz=coef[1], c1_khz=coef[2], c2_khz=coef[3],
