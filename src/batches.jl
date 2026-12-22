@@ -1,20 +1,52 @@
 # Comparing two batches of recordings (several files per batch).
 #
-# The unit of comparison is the ANIMAL (`mouse_id`; without it every recording is its own
-# animal): syllables and bouts of one animal are not independent samples, so testing them as
-# if they were makes almost any difference "significant".
+# Animal-level inference requires mouse_id. Without IDs, report descriptive
+# recording summaries. Syllables and bouts from the same mouse share a cluster.
 #
 #   1. per animal and bout-length band: median of its syllables' / bouts' values (all its
-#      recordings in that batch pooled; for 0/1 columns such as `f_is_wave`: the % of its bouts
-#      with 1); recording-level features: mean over its recordings
-#   2. per band: mean over animals of batch B − mean over animals of batch A (paired: mean over
-#      mice of their own B − A), bands averaged with weight nA·nB/(nA+nB) (paired: n mice)
+#      recordings in that batch pooled; for 0/1 columns such as `f_is_wave`: the % of positives
+#      after balancing the tested bout counts); recording-level features: mean over its recordings
+#   2. per band: mean over animals of batch B − mean over animals of batch A, weighted by nA·nB/(nA+nB)
+#      Paired: first average over shared bands within animal, then average across animals
 #   3. p: permutation test over animals (unpaired: batch labels shuffled across animals; paired:
 #      each mouse's B − A sign flipped), exact when the number of relabelings is ≤ n_perm
 #   4. CI of the difference and of Hedges' g: bootstrap of animals within each batch
 #   5. q: Benjamini–Hochberg false discovery rate over all features; significant = q ≤ fdr
 
 const BATCH_RECORDING_FEATURES = (:syllables_per_min, :bouts_per_min)
+
+"""
+    read_batch_manifest(path) -> (files_a, files_b, label_a, label_b)
+
+Read two groups in first-appearance order. Preserve numeric-looking identifiers
+as text and resolve recordings relative to the CSV. An ID column must be complete.
+"""
+function read_batch_manifest(path::AbstractString)
+    rows = collect(CSV.File(path; types=String, stringtype=String))
+    isempty(rows) && throw(ArgumentError("$path is empty"))
+    function required(r, name)
+        hasproperty(r, name) || throw(ArgumentError("$path needs a $name column"))
+        v = r[name]
+        (ismissing(v) || isempty(strip(v))) && throw(ArgumentError("$path has an empty $name"))
+        return String(strip(v))
+    end
+    groups = [required(r, :batch) for r in rows]
+    labels = unique(groups)
+    length(labels) == 2 || throw(ArgumentError("$path needs exactly two batch labels"))
+    base = dirname(abspath(path))
+    function entry(r)
+        p = required(r, :path)
+        e = (path=isabspath(p) ? p : joinpath(base, p),)
+        hasproperty(r, :mouse_id) && (e = merge(e, (mouse_id=required(r, :mouse_id),)))
+        hasproperty(r, :technical_batch) && (e = merge(e, (technical_batch=required(r, :technical_batch),)))
+        if hasproperty(r, :channel) && !ismissing(r.channel)
+            e = merge(e, (channel=parse(Int, strip(r.channel)),))
+        end
+        return e
+    end
+    files(label) = [entry(r) for (r, g) in zip(rows, groups) if g == label]
+    return files(labels[1]), files(labels[2]), labels...
+end
 
 """Benjamini–Hochberg q-values (NaN p-values stay NaN and are not counted)."""
 function bh_qvalues(p::AbstractVector{<:Real})
@@ -67,7 +99,7 @@ function _band_stats(A::_Cells, B::_Cells, ua, ub; paired::Bool)
         end
     end
     W == 0 && return (diff=NaN, g=NaN, mean_a=NaN, mean_b=NaN)
-    return (diff=D / W, g=WG > 0 ? G / WG : NaN, mean_a=ma / W, mean_b=mb / W)
+    return (diff=D / W, g=WG == W ? G / WG : NaN, mean_a=ma / W, mean_b=mb / W)
 end
 
 """All sign vectors (exact) or `n` random ones."""
@@ -102,42 +134,60 @@ function _combinations(n::Int, k::Int)
     end
 end
 
+# Keep exactly the cells that can contribute to the observed contrast. In particular,
+# occurring on both sides is not sufficient for pairing across disjoint length bands.
+function _contributing(A, B, paired)
+    a, b = _Cells(), _Cells()
+    for k in intersect(keys(A), keys(B))
+        va, vb = filter(p -> isfinite(last(p)), A[k]), filter(p -> isfinite(last(p)), B[k])
+        if paired
+            common = intersect(keys(va), keys(vb))
+            filter!(p -> first(p) in common, va)
+            filter!(p -> first(p) in common, vb)
+        end
+        (isempty(va) || isempty(vb)) && continue
+        a[k], b[k] = va, vb
+    end
+    return a, b
+end
+
+# Each paired animal has one vote regardless of how many bands it covers.
+function _pair_means(C, units)
+    return _Cells(1 => Dict{Any,Float64}(u => mean(d[u] for d in values(C) if haskey(d, u))
+                                         for u in units))
+end
+
 """
     batch_difference(cells_a, cells_b; paired, n_perm=9999, nboot=2000, rng)
 
 B − A over animals for one feature. `cells_a[band][unit] = value` (the unit's median in that
 band). Returns `(mean_a, mean_b, diff, ci_lo, ci_hi, hedges_g, g_lo, g_hi, p, p_min, exact,
-units_a, units_b)`. `p_min` is the smallest p the design can reach (exact: share of the most
-extreme relabelings, at least 2 / number of relabelings for a two-sided test; random:
+units_a, units_b)`. Counts are unique contributors in common bands. Paired differences
+are averaged within animal before testing. `p_min` is the smallest p the design can reach (exact: share of the most
+extreme relabelings; random:
 1/(n_perm+1)): with few animals no difference can be significant.
 """
 function batch_difference(A::_Cells, B::_Cells; paired::Bool, n_perm::Int=9999, nboot::Int=2000,
-                          rng=Xoshiro(1))
-    allu(C) = unique(u for (_, d) in C for u in keys(d))
+                          rng=Xoshiro(1), infer::Bool=true)
+    n_perm > 0 && nboot >= 0 || throw(ArgumentError("require n_perm > 0 and nboot ≥ 0"))
+    A, B = _contributing(A, B, paired)
+    allu(C) = sort!(unique(u for d in values(C) for u in keys(d)); by=string)
     ua, ub = allu(A), allu(B)
-    if paired
-        ua = intersect(ua, ub); ub = ua
+    if paired && !isempty(ua)
+        A, B = _pair_means(A, ua), _pair_means(B, ua)
     end
     obs = _band_stats(A, B, ua, ub; paired)
     nan = (mean_a=NaN, mean_b=NaN, diff=NaN, ci_lo=NaN, ci_hi=NaN, hedges_g=NaN, g_lo=NaN, g_hi=NaN,
-           p=NaN, p_min=NaN, exact=false, units_a=length(ua), units_b=length(ub))
+           p=NaN, p_min=NaN, exact=false, bootstrap_valid_fraction=NaN, units_a=length(ua), units_b=length(ub))
     isfinite(obs.diff) || return nan
+    if !infer || min(length(ua), length(ub)) < 2
+        return merge(nan, (mean_a=obs.mean_a, mean_b=obs.mean_b, diff=obs.diff))
+    end
     # permutation
     if paired
         signs, exact = _relabelings(length(ua), 0, true, n_perm, rng)
-        flip_stat(s) = begin
-            # flipping a mouse = swapping its A and B values
-            A2, B2 = _Cells(), _Cells()
-            for k in intersect(keys(A), keys(B))          # a band in one batch has no pairs
-                A2[k], B2[k] = Dict{Any,Float64}(), Dict{Any,Float64}()
-                for (i, u) in enumerate(ua)
-                    haskey(A[k], u) && haskey(B[k], u) || continue
-                    a, b = s[i] ? (B[k][u], A[k][u]) : (A[k][u], B[k][u])
-                    A2[k][u], B2[k][u] = a, b
-                end
-            end
-            _band_stats(A2, B2, ua, ua; paired=true).diff
-        end
+        differences = [B[1][u] - A[1][u] for u in ua]
+        flip_stat(s) = mean(s[i] ? -d : d for (i,d) in enumerate(differences))
         null = [flip_stat(s) for s in signs]
     else
         pool = vcat([(u, 1) for u in ua], [(u, 2) for u in ub])
@@ -161,11 +211,11 @@ function batch_difference(A::_Cells, B::_Cells; paired::Bool, n_perm::Int=9999, 
         null = [label_stat(s) for s in sets]
     end
     null = filter(isfinite, null)
+    isempty(null) && return merge(nan, (mean_a=obs.mean_a, mean_b=obs.mean_b, diff=obs.diff))
     tol = 1e-12 * max(1.0, abs(obs.diff))
     nge = count(d -> abs(d) >= abs(obs.diff) - tol, null)
     p = exact ? nge / length(null) : (1 + nge) / (1 + length(null))
-    # the smallest p reachable: the most extreme relabelings (two-sided, so at least the
-    # observed one and its mirror image) over all of them
+    # Smallest attainable two-sided p for the observed data.
     big = maximum(abs, null)
     p_min = exact ? count(d -> abs(d) >= big - 1e-12 * max(1.0, big), null) / length(null) :
             1 / (1 + length(null))
@@ -174,37 +224,62 @@ function batch_difference(A::_Cells, B::_Cells; paired::Bool, n_perm::Int=9999, 
     for _ in 1:nboot
         ra = ua[rand(rng, 1:length(ua), length(ua))]
         rb = paired ? ra : ub[rand(rng, 1:length(ub), length(ub))]
-        # duplicated units need distinct keys: rebuild cells with an index per draw
-        A2, B2 = _Cells(), _Cells()
-        for (C, C2, r) in ((A, A2, ra), (B, B2, rb)), k in keys(C)
-            C2[k] = Dict{Any,Float64}()
-            for (i, u) in enumerate(r)
-                haskey(C[k], u) && (C2[k][(i, u)] = C[k][u])
-            end
-        end
-        s = _band_stats(A2, B2, [(i, u) for (i, u) in enumerate(ra)], [(i, u) for (i, u) in enumerate(rb)]; paired)
+        # _band_stats iterates the sampled indices, retaining repeated draws.
+        s = _band_stats(A, B, ra, rb; paired)
         isfinite(s.diff) && push!(bd, s.diff)
         isfinite(s.g) && push!(bg, s.g)
     end
-    q(v, x) = length(v) >= 20 ? quantile(v, x) : NaN
+    q(v, x) = length(v) >= max(20, 0.95 * nboot) ? quantile(v, x) : NaN
     return (mean_a=obs.mean_a, mean_b=obs.mean_b, diff=obs.diff, ci_lo=q(bd, 0.025), ci_hi=q(bd, 0.975),
-            hedges_g=obs.g, g_lo=q(bg, 0.025), g_hi=q(bg, 0.975), p=p, p_min=p_min, exact=exact,
+            hedges_g=obs.g, g_lo=isfinite(obs.g) ? q(bg, 0.025) : NaN,
+            g_hi=isfinite(obs.g) ? q(bg, 0.975) : NaN, p=p, p_min=p_min, exact=exact,
+            bootstrap_valid_fraction=nboot == 0 ? NaN : length(bd) / nboot,
             units_a=length(ua), units_b=length(ub))
+end
+
+# Match opportunity to detect a wave before exchanging mouse labels/signs. Draw
+# without replacement, independently per cell, using a separate reproducible RNG.
+# Keep original denominators and successes in the export for sensitivity analysis.
+function _batch_cells(vals, level, proportion, paired, rng; balance=proportion)
+    A, B = _Cells(), _Cells()
+    limits = Dict{Int,Int}()
+    if balance && !paired
+        for ((_, k, _), v) in vals
+            limits[k] = min(get(limits, k, length(v)), length(v))
+        end
+    end
+    summaries = NamedTuple[]
+    for key in sort!(collect(keys(vals)); by=x -> (x[2], string(x[3]), x[1]))
+        side, k, u = key
+        v = vals[key]
+        n = length(v)
+        if balance
+            other = get(vals, (3-side, k, u), nothing)
+            n = paired ? (other === nothing ? 0 : min(n, length(other))) : limits[k]
+        end
+        sample = n == length(v) ? v : v[randperm(rng, length(v))[1:n]]
+        value = n == 0 ? NaN : proportion ? 100 * mean(sample) :
+                level == "recording" ? mean(sample) : median(sample)
+        C = side == 1 ? A : B
+        get!(C, k, Dict{Any,Float64}())[u] = value
+        push!(summaries, (; side, k, u, value, n, raw_n=length(v),
+                          hits=proportion ? count(==(1), sample) : missing,
+                          raw_hits=proportion ? count(==(1), v) : missing))
+    end
+    return A, B, summaries
 end
 
 """
     compare_batches(files_a, files_b; channel=1, label_a="A", label_b="B", length_by=:n_syllables,
                     length_bins=BOUT_LENGTH_BINS, features, bout_features,
                     recording_features=BATCH_RECORDING_FEATURES, fdr=0.05, n_perm=9999,
-                    nboot=2000, seed=1, outdir=nothing, pp=PipelineParams())
+                    nboot=2000, seed=1, design=:auto, outdir=nothing, pp=PipelineParams())
         -> (table, units, results, syllables, bouts, info)
 
 Compare two batches of recordings. Each file is a path (any file of a recording, as in
-`run_files`) or a NamedTuple `(path, channel=…, mouse_id=…)`. **Without `mouse_id`, every
-recording is its own animal.** If every mouse has recordings in both batches, the design is
+`run_files`) or a NamedTuple `(path, channel=…, mouse_id=…)`. Without `mouse_id`, report descriptive differences between recordings only. If every mouse has recordings in both batches, the design is
 **paired** (before / after): each mouse is compared with itself. If no mouse is in both, it is
-**unpaired**. With partial overlap, the paired design is used on the mice in both batches; the
-other mice are left out, with a warning.
+**unpaired**. For partial overlap, request `design=:paired` explicitly to use only shared animals.
 
 All recordings go through `run_files` together (one ISI threshold for all recordings without
 `_bouts.jld`). Syllable and bout features are compared within bout-length bands, as in
@@ -222,41 +297,57 @@ Use `significant_changes(table)` to select the significant rows.
 function compare_batches(files_a::AbstractVector, files_b::AbstractVector; channel::Int=1,
                          label_a::AbstractString="A", label_b::AbstractString="B",
                          length_by::Symbol=:n_syllables, length_bins=BOUT_LENGTH_BINS,
-                         features=COMPARE_SYLLABLE_FEATURES, bout_features=COMPARE_BOUT_FEATURES,
+                         features=nothing, bout_features=COMPARE_BOUT_FEATURES,
                          recording_features=BATCH_RECORDING_FEATURES, fdr::Real=0.05,
                          n_perm::Int=9999, nboot::Int=2000, seed::Int=1, outdir=nothing,
-                         pp::PipelineParams=PipelineParams())
+                         design::Symbol=:auto, pp::PipelineParams=PipelineParams())
     (isempty(files_a) || isempty(files_b)) && throw(ArgumentError("each batch needs at least one recording"))
     label_a == label_b && throw(ArgumentError("the two batches need different labels"))
+    0 < fdr <= 1 || throw(ArgumentError("require 0 < fdr ≤ 1"))
+    design in (:auto, :paired, :unpaired) || throw(ArgumentError("unknown design"))
+    features === nothing && (features = _default_features(pp))
     entry(f) = f isa AbstractString ? (path=String(f),) : f
     ea, eb = entry.(files_a), entry.(files_b)
     has_mouse = [haskey(e, :mouse_id) for e in vcat(ea, eb)]
     any(has_mouse) && !all(has_mouse) && throw(ArgumentError("give mouse_id for every recording or for none"))
-    # unit of each recording: its mouse, or the recording itself
-    unit(e, side, i) = all(has_mouse) ? e.mouse_id : "$(side == 1 ? label_a : label_b):$i"
-    units_rec = vcat([unit(e, 1, i) for (i, e) in enumerate(ea)], [unit(e, 2, i) for (i, e) in enumerate(eb)])
+    identified = all(has_mouse)
+    entries = vcat(ea, eb)
     side_rec = vcat(fill(1, length(ea)), fill(2, length(eb)))
+    function unit(i, e)
+        identified || return "recording-$i"
+        id = e.mouse_id
+        (isnothing(id) || ismissing(id) || isempty(strip(string(id)))) &&
+            throw(ArgumentError("empty mouse_id at $(e.path)"))
+        return id isa AbstractString ? String(strip(id)) : id
+    end
+    units_rec = [unit(i, e) for (i, e) in enumerate(entries)]
+    length(unique(units_rec)) == length(unique(string.(units_rec))) ||
+        throw(ArgumentError("ambiguous mouse_id types; use consistent identifiers"))
     ma, mb = Set(units_rec[side_rec .== 1]), Set(units_rec[side_rec .== 2])
     shared = intersect(ma, mb)
+    design == :paired && isempty(shared) && throw(ArgumentError("paired design requires shared mouse IDs"))
+    design == :unpaired && !isempty(shared) && throw(ArgumentError("unpaired design has shared mouse IDs"))
     paired = !isempty(shared)
-    if paired && (length(shared) < length(ma) || length(shared) < length(mb))
-        @warn "paired design: mice only in one batch are left out: $(sort(collect(setdiff(union(ma, mb), shared)); by=string))"
+    if paired && ma != mb
+        design == :auto && throw(ArgumentError("partial overlap in mouse IDs; specify design=:paired to use common animals"))
+        @warn "paired design: excluded one-sided IDs" excluded=setdiff(union(ma, mb), shared)
     end
-    design = paired ? "paired" : "unpaired"
-    files = [merge((path=String(e.path), channel=get(e, :channel, channel),
-                    mouse_id=i, batch_id=side_rec[i], group=side_rec[i] == 1 ? String(label_a) : String(label_b)),
-                   (;)) for (i, e) in enumerate(vcat(ea, eb))]
-    results, syl, bts, info = run_files(files; outdir=nothing, pp)
+    identified || @warn "No mouse IDs: descriptive recording comparison only"
+    design_label = !identified ? "recording" : paired ? "paired" : "unpaired"
+    files = [(path=String(e.path), channel=get(e, :channel, channel), mouse_id=units_rec[i],
+              batch_id=get(e, :technical_batch, get(e, :batch_id, 1)),
+              group=side_rec[i] == 1 ? String(label_a) : String(label_b))
+             for (i, e) in enumerate(entries)]
+    results, syl, bts, info = run_files(files; outdir=nothing, pp, allow_multiple_channels=false)
     if length_bins !== nothing && (length_by !== :n_syllables || collect(length_bins) != collect(BOUT_LENGTH_BINS))
         syl = band_deviation(syl, bts; edges=length_bins, length_by)
     end
-    side_of = Dict(fi => side_rec[fi] for fi in eachindex(side_rec))
-    unit_of = Dict(fi => units_rec[fi] for fi in eachindex(units_rec))
     boutlen = Dict((b.file_index, b.bout) => Float64(getproperty(b, length_by)) for b in bts)
     edges = length_bins === nothing ? (-Inf,) : length_bins
     bandof(x) = length_bins === nothing ? 1 : length_bin(x, edges)
     swap = Dict(:f_abs_dev_pct => :f_abs_dev_band_pct, :level_abs_dev_db => :level_abs_dev_band_db)
     rng = Xoshiro(seed)
+    balance_seed = rand(rng, UInt64)
     table, units = NamedTuple[], NamedTuple[]
     val(r, f) = hasproperty(r, f) && getproperty(r, f) isa Real ? Float64(getproperty(r, f)) : NaN
     function add(level, f, rows, band_of_row; matched)
@@ -267,20 +358,35 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
             k = band_of_row(r)
             k == 0 && continue
             fi = r.file_index
-            push!(get!(vals, (side_of[fi], k, unit_of[fi]), Float64[]), v)
+            push!(get!(vals, (side_rec[fi], k, units_rec[fi]), Float64[]), v)
         end
-        A, B = _Cells(), _Cells()
-        for ((side, k, u), v) in vals
-            C = side == 1 ? A : B
-            haskey(C, k) || (C[k] = Dict{Any,Float64}())
-            C[k][u] = level == "recording" ? mean(v) : f in PROPORTION_FEATURES ? 100 * mean(v) : median(v)
+        prop = f in PROPORTION_FEATURES
+        balance = prop && identified
+        A, B, summaries = _batch_cells(vals, level, prop, paired, Xoshiro(balance_seed); balance)
+        ca, cb = _contributing(A, B, paired)
+        eligible(side) = length(unique(r.u for r in summaries if r.side == side))
+        s = batch_difference(ca, cb; paired, n_perm, nboot, rng, infer=identified)
+        # Per-side weights reproduce the contribution of each included value to the mean.
+        w(k) = length(ca[k]) * length(cb[k]) / (length(ca[k]) + length(cb[k]))
+        total = sum(w, keys(ca); init=0.0)
+        for r in summaries
+            side, k, u = r.side, r.k, r.u
+            C = side == 1 ? ca : cb
+            used = haskey(C, k) && haskey(C[k], u)
+            weight = !used ? 0.0 : paired ? 1 / (s.units_a * count(d -> haskey(d, u), values(C))) :
+                     w(k) / total / length(C[k])
             push!(units, (level=level, feature=String(f), batch=side == 1 ? String(label_a) : String(label_b),
                           unit=string(u), band=matched ? length_bin_label(k, edges; integer=length_by === :n_syllables) : "all",
-                          value=C[k][u], n=length(v)))
+                          value=r.value, included=used, weight=weight,
+                          band_units_a=haskey(ca, k) ? length(ca[k]) : 0,
+                          band_units_b=haskey(cb, k) ? length(cb[k]) : 0, n=used ? r.n : 0,
+                          hits=prop && used ? r.hits : missing, raw_n=r.raw_n, raw_hits=r.raw_hits))
         end
-        s = batch_difference(A, B; paired, n_perm, nboot, rng)
-        push!(table, merge((level=level, feature=String(f), design=design,
-                            matched=matched ? "$(length_by) bands" : ""), s))
+        push!(table, merge((level=level, feature=String(f), design=design_label,
+                            matched=matched ? "$(length_by) bands" : "", seed=seed,
+                            enrolled_a=length(ma), enrolled_b=length(mb),
+                            eligible_a=eligible(1), eligible_b=eligible(2),
+                            balanced_bouts=balance, effect_type=paired ? "Cohen dz" : "Hedges g"), s))
     end
     match = length_bins !== nothing
     syl_band(r) = r.bout == 0 || !haskey(boutlen, (r.file_index, r.bout)) ? 0 : bandof(boutlen[(r.file_index, r.bout)])
@@ -299,15 +405,17 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
     table = [merge(r, (q=q[i], significant=isfinite(q[i]) && q[i] <= fdr)) for (i, r) in enumerate(table)]
     if outdir !== nothing
         mkpath(outdir)
+        pp.adjust_quality && CSV.write(joinpath(outdir, "quality_fits.csv"), info.quality_fits)
         CSV.write(joinpath(outdir, "syllables.csv"), syl)
         CSV.write(joinpath(outdir, "bouts.csv"), bts)
         CSV.write(joinpath(outdir, "files.csv"),
-                  [merge(r, (batch=side_rec[r.file_index] == 1 ? String(label_a) : String(label_b),
+                  [merge(r, (design=design_label, batch=side_rec[r.file_index] == 1 ? String(label_a) : String(label_b),
                              unit=string(units_rec[r.file_index]))) for r in rec_rows])
         CSV.write(joinpath(outdir, "batch_compare.csv"), table)
         CSV.write(joinpath(outdir, "batch_units.csv"), units)
     end
-    return table, units, results, syl, bts, merge(info, (design=design, fdr=Float64(fdr)))
+    info = merge(info, (design=design_label, fdr=Float64(fdr), enrolled_a=length(ma), enrolled_b=length(mb)))
+    return table, units, results, syl, bts, info
 end
 
 """

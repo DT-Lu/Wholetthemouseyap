@@ -19,6 +19,7 @@ include("features.jl")
 include("sequence.jl")
 include("speaker.jl")
 include("annotations.jl")
+include("normalization.jl")
 include("analysis.jl")
 include("batches.jl")
 
@@ -32,8 +33,8 @@ export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, Spe
        PipelineParams, FileResult, process_signal, process_recording, bout_ids, run_files, compare_files,
        file_table, freq_deviation, level_deviation,
        BOUT_LENGTH_BINS, LENGTH_FEATURES, length_bin, length_bin_label, length_matched_difference, band_deviation,
-       compare_batches, batch_difference, significant_changes, bh_qvalues, BATCH_RECORDING_FEATURES,
-       assemble_tables, batch_center, compare_groups, bout_samples,
+       read_batch_manifest, compare_batches, batch_difference, significant_changes, bh_qvalues, BATCH_RECORDING_FEATURES,
+       assemble_tables, adjust_quality, batch_center, compare_groups, bout_samples,
        read_jld_syllables, read_jld_bouts, recording_sources, pair_annotation_files, bouts_from_jld
 
 end

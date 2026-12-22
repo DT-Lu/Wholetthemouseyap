@@ -206,9 +206,10 @@ if !isempty(syls)
                        "Syllable features per recording — box = median and quartiles, dots = syllables " *
                        "(up to 400 per recording)"; units=sylunits) ||
         @warn "syllables.csv has no feature columns (no audio?): no syllable feature plot"
-    # the two classic USV views: duration × frequency, frequency × level
+    # An annotated syllable can retain timing while failing acoustic QC.
+    # A scatter panel and its legend need at least one finite pair in view.
     pairs = [(x, y) for (x, y) in ((:duration_ms, :f_mean_khz), (:f_mean_khz, :snr_db))
-             if hasproperty(first(syls), x) && hasproperty(first(syls), y)]
+             if any(g -> any(s -> isfinite(col(s, x)) && isfinite(col(s, y)), g), recsyls)]
     if !isempty(pairs)
         local fig = Figure(size=(520length(pairs) + 160, 500))
         Label(fig[0, 1:length(pairs)], "Syllables — one dot per syllable, colour = recording"; fontsize=16, tellwidth=false)
@@ -219,7 +220,7 @@ if !isempty(syls)
                 k = isfinite.(xs) .& isfinite.(ys)
                 any(k) && scatter!(ax, xs[k], ys[k]; color=(reccolor(ri), 0.5), markersize=5, label=labels[ri])
             end
-            pi_ == length(pairs) && any(!isempty, recsyls) && Legend(fig[1, length(pairs)+1], ax; framevisible=false)
+            pi_ == length(pairs) && Legend(fig[1, length(pairs)+1], ax; framevisible=false)
         end
         save(joinpath(outdir, "syllable_scatter.png"), fig)
         @info "wrote syllable_scatter.png"
@@ -276,7 +277,8 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
     edges = collect(USVPipeline.BOUT_LENGTH_BINS)
     nsyl = Dict((recording_key(b), b.bout) => col(b, :n_syllables) for b in bouts)
     sband(s) = s.bout == 0 ? 0 : length_bin(get(nsyl, (recording_key(s), s.bout), NaN), edges)
-    used = sort(unique(filter(>(0), [sband(s) for g in recsyls for s in g])))
+    used = sort(unique(filter(>(0), [sband(s) for g in recsyls for s in g
+                                     if isfinite(col(s, :f_band_median_khz)) || isfinite(col(s, :level_band_median_db))])))
     if !isempty(used)
         local fig = Figure(size=(max(1200, 260 * length(used) + 500), 760))
         Label(fig[0, 1:2], "Syllables against the median of their bout-length band — left: the band " *
@@ -306,7 +308,9 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
                 end
                 isempty(ys) || boxplot!(axd, xs, ys; width=w * 0.9, color=(reccolor(ri), 0.5), show_outliers=false)
             end
-            row == 1 && axislegend(axr; position=:lt, framevisible=false)
+            if row == 1 && any(g -> any(s -> sband(s) in used && isfinite(col(s, ref)), g), recsyls)
+                axislegend(axr; position=:lt, framevisible=false)
+            end
         end
         save(joinpath(outdir, "band_deviation.png"), fig)
         @info "wrote band_deviation.png"

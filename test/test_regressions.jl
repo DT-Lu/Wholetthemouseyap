@@ -67,6 +67,9 @@ end
     project = dirname(@__DIR__)
     script = joinpath(project, "scripts", "plot_bouts.jl")
     run(`$(Base.julia_cmd()) --project=$project $script $out --max-pages=1 --rows=1 --row-s=1.2`)
+    @test all(s -> !s.qc_pass && isnan(s.f_mean_khz), syl)
+    @test !isfile(joinpath(out, "plots", "syllable_scatter.png"))
+    @test !isfile(joinpath(out, "plots", "band_deviation.png"))
     for fi in 1:2
         @test isfile(joinpath(out, "plots", "rec_file$(fi)_p01.png"))
     end
