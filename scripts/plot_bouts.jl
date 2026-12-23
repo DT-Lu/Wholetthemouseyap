@@ -667,16 +667,20 @@ function kmeans_pp(X, k; seed=1, iters=100)
     return lab, C
 end
 
-const CARTO_AUDIO = Dict{Any,Any}()
+const CARTO_LAST = Ref{Any}(nothing)      # (key, audio): one recording in memory at a time
+const CARTO_FLOOR = Dict{Any,Any}()       # noise floor per recording (small)
+carto_path(rec) = rec.audio === missing || !isfile(string(rec.audio)) ? "" : string(rec.audio)
 const csp = FeatureParams().spec
 function carto_audio(rec)
-    get!(CARTO_AUDIO, recording_key(rec)) do
-        a = rec.audio === missing ? "" : string(rec.audio)
-        (isempty(a) || !isfile(a)) && return nothing
-        x, fs = load_audio(a; channel=max(1, rec.channel))
-        x = Float64.(x)
-        (x, Float64(fs), reshape(noise_floor(x, fs, csp), :, 1))
+    isempty(carto_path(rec)) && return nothing
+    key = recording_key(rec)
+    if CARTO_LAST[] === nothing || CARTO_LAST[][1] != key
+        CARTO_LAST[] = nothing             # free the previous recording first
+        CARTO_LAST[] = (key, load_audio(carto_path(rec); channel=max(1, rec.channel)))
     end
+    x, fs = CARTO_LAST[][2]
+    fl = get!(() -> reshape(noise_floor(x, fs, csp), :, 1), CARTO_FLOOR, key)
+    return x, fs, fl
 end
 recof = Dict(recording_key(r) => r for r in recs)
 
@@ -719,16 +723,23 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     mu = vec(mean(Z; dims=1))
     X = Z .- mu'
     # ── the map: attribute vector (LSC "focus view") with two batches, else plain PCA ──
-    units = unique(rk)
-    ucen = Dict(u => vec(mean(Z[rk .== u, :]; dims=1)) for u in units)
-    gcen(g; skip=()) = (us = [u for u in units if group_of[u] == g && !(u in skip)];
+    # unit = one animal in one batch (its recordings pooled); without mouse IDs, one recording
+    mouse(k) = hasproperty(recof[k], :mouse_id) ? string(recof[k].mouse_id) : string(k)
+    paired = hasproperty(first(recs), :design) && string(first(recs).design) == "paired"
+    uk = [(g, mouse(k)) for (g, k) in zip(grp, rk)]
+    units = unique(uk)
+    if paired && length(cgroups) == 2                    # paired: only mice present in both batches
+        filter!(u -> all(g -> (g, u[2]) in uk, cgroups), units)
+    end
+    ucen = Dict(u => vec(mean(Z[uk .== Ref(u), :]; dims=1)) for u in units)
+    gcen(g; skip=()) = (us = [u for u in units if u[1] == g && !(u in skip)];
                         isempty(us) ? fill(NaN, length(F)) : vec(mean(reduce(hcat, [ucen[u] for u in us]); dims=2)))
     vec_mode = batch_col && length(cgroups) == 2 &&
-               all(g -> count(u -> group_of[u] == g, units) >= 1, cgroups)
+               all(g -> any(u -> u[1] == g, units), cgroups)
     local v, vhat, u1, xs, ys, xlab, ylab, load, ex
     if vec_mode
         gA, gB = cgroups
-        # group centroid = mean of the recordings' centroids: each animal weighs the same
+        # group centroid = mean of the animals' centroids: each animal weighs the same
         v = gcen(gB) .- gcen(gA)
         vhat = v ./ max(sqrt(sum(abs2, v)), 1e-12)
         xs = X * vhat
@@ -755,7 +766,6 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     d2(i, p) = sum(abs2, Z[i, :] .- p)
     ex_idx = [begin
                   cand = findall(i -> ingroup(i, g) && lab[i] == c, 1:n)
-                  isempty(cand) && (cand = findall(i -> ingroup(i, g), 1:n))
                   isempty(cand) ? 0 : cand[argmin([d2(i, C[c, :]) for i in cand])]
               end for c in order_, g in G]
     share(c, g) = (m = count(i -> ingroup(i, g), 1:n); m == 0 ? NaN : 100count(i -> ingroup(i, g) && lab[i] == c, 1:n) / m)
@@ -765,7 +775,7 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     walk = [argmin([sum(abs2, X[i, :] .- s .* vhat) for i in 1:n]) for s in steps]
     durs = [offset(R[i]) - onset(R[i]) for i in vcat(vec(ex_idx), walk) if i > 0]
     T = min(what == "syllables" ? 0.2 : 2.0, maximum(durs; init=0.02)) + (what == "syllables" ? 0.01 : 0.06)
-    has_audio = any(i -> i > 0 && carto_audio(recof[recording_key(R[i])]) !== nothing, ex_idx)
+    has_audio = any(i -> i > 0 && !isempty(carto_path(recof[recording_key(R[i])])), ex_idx)
     tw = what == "syllables" ? 230 : 420
 
     fig = Figure(size=(1800, 1800))
@@ -857,7 +867,12 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
             Label(fig[t, 2], txt; fontsize=14, font=:bold, tellheight=false, halign=:right, justification=:right)
             for (gi, g) in enumerate(G)
                 i = ex_idx[t, gi]
-                i > 0 && spec_tile!(fig[t, gi+2], R[i], T, what; color=g == "all" ? :black : gcolor(g),
+                if i == 0                                    # never borrow a call of another type
+                    Label(fig[t, gi+2], "no $(what == "bouts" ? "bout" : "syllable") of this type\nin $g"; fontsize=14, color=:gray40,
+                          width=tw, height=150)
+                    continue
+                end
+                spec_tile!(fig[t, gi+2], R[i], T, what; color=g == "all" ? :black : gcolor(g),
                                     title=t == 1 ? (g == "all" ? "examples" : g) : "", width=tw, height=150)
             end
         end
@@ -885,23 +900,22 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
                  color=[x >= 0 ? gcolor(cgroups[2]) : gcolor(cgroups[1]) for x in v[top]])
         vlines!(axc, [0.0]; color=:black)
         # (d) vector score: does every animal move the same way? (leave-one-out group vector)
-        uA = [u for u in units if group_of[u] == cgroups[1]]; uB = [u for u in units if group_of[u] == cgroups[2]]
-        mouse(u) = string(recof[u].mouse_id)
-        paired = hasproperty(first(recs), :design) && string(first(recs).design) == "paired"
-        pairs_ = paired ? [(a, b) for a in uA for b in uB if mouse(a) == mouse(b)] : [(a, b) for a in uA for b in uB]
+        uA = [u for u in units if u[1] == cgroups[1]]; uB = [u for u in units if u[1] == cgroups[2]]
+        pairs_ = paired ? [(a, b) for a in uA for b in uB if a[2] == b[2]] : [(a, b) for a in uA for b in uB]
         loo(a, b) = gcen(cgroups[2]; skip=(b,)) .- gcen(cgroups[1]; skip=(a,))
         between = [cosine(ucen[b] .- ucen[a], loo(a, b)) for (a, b) in pairs_]
-        within = [cosine(ucen[q] .- ucen[p], v) for us in (uA, uB) for (k, p) in enumerate(us) for q in us[k+1:end]]
+        # the order of two animals of one batch is arbitrary, so each pair counts in both directions
+        within = [sg * cosine(ucen[q] .- ucen[p], v) for us in (uA, uB) for (k, p) in enumerate(us) for q in us[k+1:end] for sg in (1, -1)]
         filter!(isfinite, between); filter!(isfinite, within)
-        axd = Axis(fig[K+4, 2:ncol]; height=420, xlabel="cosine with the attribute vector", ylabel="pairs of animals",
+        axd = Axis(fig[K+4, 2:ncol]; height=420, xlabel="cosine with the attribute vector", ylabel="count",
                    title="(d) vector score: do all animals shift the same way?",
                    subtitle=(paired ? "each animal's own $(cgroups[1]) → $(cgroups[2]) shift" :
                                       "every $(cgroups[1]) × $(cgroups[2]) pair of animals") * " vs two animals of one batch",
                    subtitlesize=14)
         bins = range(-1, 1; length=21)
-        isempty(within) || hist!(axd, within; bins, color=(:gray60, 0.7), label="within a batch (no treatment): $(length(within))")
+        isempty(within) || hist!(axd, within; bins, color=(:gray60, 0.7), label="two animals of one batch: $(length(within) ÷ 2) pairs, both directions")
         isempty(between) || hist!(axd, between; bins, color=(gcolor(cgroups[2]), 0.75),
-                                  label=@sprintf("%s pairs: %d, median %+.2f", paired ? "paired" : "across-batch", length(between), median(between)))
+                                  label=@sprintf("%s: %d, median %+.2f", paired ? "animals (own shift)" : "across-batch pairs", length(between), median(between)))
         xlims!(axd, -1.05, 1.05)
         axislegend(axd; position=:lt)
         text!(axd, 0.99, 0.97; space=:relative, align=(:right, :top), fontsize=13, color=:gray25,
