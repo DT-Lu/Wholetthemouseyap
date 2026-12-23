@@ -12,7 +12,7 @@
 # percentile) of every axis feature that is also as typical as possible (near the median) on
 # the other synthesis parameters, so the corners differ mainly along the axes. Tiles in between
 # are SYNTHESIZED (src/synthesis.jl) from a weighted mix of the corners' measured parameters
-# (bilinear; trilinear with 3 axes), and re-measured: each tile's label is the value the
+# and amplitude envelopes (bilinear; trilinear with 3 axes), and re-measured: each tile's label is the value the
 # pipeline measures on it, not the intended one. With 3 axes there are three grids side by
 # side (third axis low, middle, high; the middle grid is all synthetic).
 #
@@ -149,7 +149,19 @@ function draw_atlas(o, level)
     corners = pick_corners(rows, axes, context)
     C = rows[corners]
     # what the synthesis mixes
-    params = level == "syllable" ? [syllable_params(r) for r in C] : [bout_params(r, bout_syls(r)) for r in C]
+    # each call's amplitude envelope from its own audio (a bout: the median of its syllables')
+    function envelope(s)
+        f = files[string(s.file)]
+        x, rfs, _ = recording(f.audio, f.channel, sp)
+        return syllable_envelope(x, rfs, s.onset_s, s.offset_s)
+    end
+    function bout_envelope(b)
+        E = reduce(hcat, [envelope(s) for s in bout_syls(b)])
+        e = vec(median(E; dims=2))
+        return e ./ max(maximum(e), eps())
+    end
+    params = level == "syllable" ? [syllable_params(r; envelope=envelope(r)) for r in C] :
+             [bout_params(r, bout_syls(r); envelope=bout_envelope(r)) for r in C]
     fs = recording(files[string(C[1].file)].audio, files[string(C[1].file)].channel, sp)[2]
     noise = 1e-3
     # common tile duration: longest corner + margins
@@ -210,15 +222,16 @@ function draw_atlas(o, level)
     np = length(panels)
     fig = Figure(size=(np * n * tw + 260, n * th + 260))
     ttl = level == "syllable" ? "Syllable atlas" : "Bout atlas"
-    Label(fig[0, 1:np], "$ttl — corners (framed) are real calls, tiles in between are synthesized from a mix of the corners' measured " *
-          "parameters; numbers = values re-measured on each tile"; fontsize=15, tellwidth=false)
+    Label(fig[0, 1:np], "$ttl — corners (framed) are real calls; tiles in between are synthesized from a mix of the corners'\n" *
+          "measured parameters and envelopes; numbers = values re-measured on each tile"; fontsize=15, tellwidth=false)
+    top = d == 3 ? 2 : 1                       # row of the grids (row 1 holds the third-axis labels)
     fmt(v) = isfinite(v) ? (abs(v) >= 100 ? @sprintf("%.0f", v) : abs(v) >= 1 ? @sprintf("%.2g", v) : @sprintf("%.2g", v)) : "–"
     effect(a) = (cmp === nothing ? "" : (r = cmp[findfirst(r -> string(r.feature) == a, cmp)];
                  @sprintf(" (%s − %s: g %+.2f, q %.3g)", "B", "A", r.hedges_g, r.q)))
     for (pi, w3) in enumerate(panels)
         d == 3 && Label(fig[1, pi], @sprintf("%s: %s", axes[3], ("low", "middle (all synthetic)", "high")[pi]) * (pi == 1 ? effect(axes[3]) : "");
                         fontsize=13, tellwidth=false)
-        g = fig[2, pi] = GridLayout()
+        g = fig[top, pi] = GridLayout()
         for t in tiles
             t.panel == pi || continue
             ax = Axis(g[n - t.iy + 1, t.ix]; aspect=nothing, width=tw - 10, height=th - 22,
@@ -234,7 +247,7 @@ function draw_atlas(o, level)
         Label(g[1:n, 0], "→ $(axes[2]): low → high$(effect(axes[2]))"; rotation=π / 2, fontsize=13, tellheight=false)
         colgap!(g, 4); rowgap!(g, 2)
     end
-    Label(fig[3, 1:np], "Tile titles: " * join(axes, " | ") * @sprintf(".  Each tile spans %.0f ms, 30–110 kHz.  ", 1000T) *
+    Label(fig[top+1, 1:np], "Tile titles: " * join(axes, " | ") * @sprintf(".  Each tile spans %.0f ms, 30–110 kHz.\n", 1000T) *
           "Corners: " * join(("$(tiles[i].source)" for i in findall(t -> t.real, tiles)), ", ") *
           ".  Synthetic tiles are illustrations, not data."; fontsize=11, tellwidth=false)
     resize_to_layout!(fig)

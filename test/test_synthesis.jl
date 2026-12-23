@@ -69,3 +69,31 @@ end
     @test mb.f.a_zig ≈ 2.0
     @test mb.n == 18
 end
+
+@testset "synthesis: envelope from the audio" begin
+    fs = 250e3
+    # a call with a half-sine envelope, detected with loose margins
+    x = 1e-3 .* randn(Xoshiro(7), round(Int, 0.06fs))
+    i0, L = round(Int, 0.02fs), round(Int, 0.02fs)
+    for i in 0:L-1
+        s = i / fs
+        x[i0+i] += 0.2 * sinpi(i / L) * sin(2π * (70e3 + 1e5 * s) * s)
+    end
+    e = syllable_envelope(x, fs, i0 / fs, (i0 + L) / fs)
+    truth = sinpi.(range(0, 1; length=length(e)))
+    @test length(e) == USVPipeline.ENVELOPE_POINTS
+    @test maximum(e) ≈ 1
+    @test sqrt(mean(abs2, e .- truth)) < 0.05
+    # the synthetic call carries that envelope, and its contour is still right
+    p = (duration_ms=20.0, c0_khz=71.0, c1_khz=1.0, c2_khz=0.0, snr_db=45.0, hnr_db=30.0,
+         harmonic_ratio_db=-60.0, jitter_rap_pct=0.005, shimmer_apq3_pct=0.1, envelope=e)
+    y, on, off, ft = synth_syllable(p; fs)
+    @test sqrt(mean(abs2, syllable_envelope(y, fs, on, off) .- e)) < 0.05
+    @test abs(ft.c0_khz - 71) < 0.3
+    @test abs(ft.c1_khz - 1) < 0.3
+    # envelopes mix point by point; a missing one is the default
+    m = mix_params([p, merge(p, (envelope=USVPipeline.DEFAULT_ENVELOPE,))], [0.5, 0.5])
+    @test maximum(m.envelope) ≈ 1
+    @test syllable_params((c0_khz=70.0,)).envelope == USVPipeline.DEFAULT_ENVELOPE
+    @test syllable_envelope(x, fs, 0.0, 1e-5) == USVPipeline.DEFAULT_ENVELOPE    # unreadable → default
+end

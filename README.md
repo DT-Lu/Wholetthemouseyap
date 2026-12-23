@@ -169,7 +169,8 @@ Two groups of recordings (control vs treated, day 1 vs day 7, …), several file
 
 1. Double-click `run_compare_batches.bat` and select all recordings of batch **A**, then all of
    batch **B** (descriptive recording summaries), **or**
-2. write a `manifest.csv` and run `julia --project=. scripts/compare_batches.jl manifest.csv [outdir]`:
+2. write a `manifest.csv` (by hand, or with the manifest tool below) and run
+   `julia --project=. scripts/compare_batches.jl manifest.csv [outdir]`:
 
    | path | batch | mouse_id | channel |
    |---|---|---|---|
@@ -184,6 +185,23 @@ Two groups of recordings (control vs treated, day 1 vs day 7, …), several file
    trimmed and read as text, preserving `01` and `1` as distinct values. Import IDs
    as text in downstream software too. A recording can occur only once in this
    comparison, including aliases via companion JLD files or different mic channels.
+
+   **Manifest tool.** Double-click `run_make_manifest.bat` and select the folder holding one
+   subfolder per batch, or run
+   `julia --project=. scripts/make_manifest.jl DIR [--out=…] [--batch=folder|REGEX] [--mouse=auto|stem|none|REGEX] [--order=A,B] [--channel=N]`.
+   - **Batch** = the first subfolder below `DIR` (`--batch="(day\d+)"` reads it from the path
+     instead). A is the alphabetically first label; `--order=treated,control` swaps them.
+   - **mouse_id**: when every batch folder holds the same file names once each
+     (`control/m1.h5`, `treated/m1.h5`, …), the file name is the mouse ID, so the design is
+     paired. When the names differ, no IDs are written and the comparison is descriptive.
+     Read IDs from the name with `--mouse="(m\d+)"` (first capture group) or `--mouse=stem`.
+   - **One row per recording.** `X.h5` is listed, and `X.wav` / `X.jld` / `X_bouts.jld` next
+     to it are not (the pipeline finds them). Folders holding pipeline outputs are skipped.
+   - **Safety.** An existing manifest is kept as `manifest_backup_<time>.csv`.
+   - **Check.** The written file is read back with `compare_batches`' own reader, and the
+     table, the design (paired / unpaired / partial overlap / descriptive) and anything
+     unusual (e.g. a mouse with several recordings in one batch) are printed. Check the table
+     before running the comparison.
    Optional `technical_batch` records a day or equipment ID in `batch_id` (default 1).
    The `batch` column labels the experimental group. No automatic batch centering
    is applied. `batch_center` rejects complete confounding with group.
@@ -323,33 +341,46 @@ A grid of spectrograms along the two (or three) features with the smallest p in
   per tile at the recording rate. Slow it down to listen.
 
 **Synthesis** (`src/synthesis.jl`) uses the measured features as an interpretable latent space.
-- `synth_syllable(syllable_params(row))` draws a tone along the Legendre contour (c0, c1, c2)
-  for the row's duration, then adds frequency and amplitude perturbations, a 2nd harmonic
-  and narrowband noise. Level, jitter, shimmer and HNR are calibrated by re-measuring the
-  synthetic call.
-- `mix_params(corners, weights)` morphs between calls: duration on a log scale, the rest
-  linearly.
-- For bouts, `bout_params(bout, syllables)` takes:
-  - the median syllable as a template;
+- `synth_syllable(syllable_params(row; envelope))` draws a tone along the Legendre contour
+  (c0, c1, c2) for the row's duration, then adds frequency and amplitude perturbations, a 2nd
+  harmonic and narrowband noise. Level, jitter, shimmer and HNR are calibrated by
+  re-measuring the synthetic call.
+- **Envelope.** `syllable_envelope(x, fs, onset, offset)` takes the real call's amplitude
+  envelope from its audio: a Hilbert envelope of the 30–110 kHz band, minus the noise power.
+  It is measured on the waveform rather than the spectrogram, whose 2 ms frames would smear
+  the onsets. The atlas uses each corner's own envelope, and for a bout the median of its
+  syllables' envelopes. Without audio, a smooth rise and fall is used.
+- The contour runs over the part of the envelope that the pipeline's valid-frame rule would
+  keep at that level, as in the measurement.
+- If a chance noise peak in a faint edge frame bends the re-measured contour by more than
+  0.5 kHz, another noise draw is tried, at most 3 in all, keeping the closest.
+- `mix_params(corners, weights)` morphs between calls: duration on a log scale, envelopes
+  point by point, the rest linearly.
+- For bouts, `bout_params(bout, syllables; envelope)` takes:
+  - the mean syllable as a template, with the given envelope;
   - the timing: n, mean ISI, CV of ISI;
   - for frequency (`f_mean_khz`) and level (`snr_db`), the bout's base, trend and wave (sine
     or zigzag, as in `bouts.csv`), plus the residual SD and lag-1 correlation.
 - `mix_bout_params` and `synth_bout` morph bouts in the same way: a midpoint between a zigzag
   and a flat bout is a half-height zigzag.
 
-On real rows of the synthetic test data, re-measurement matched:
-- centre, sweep and arch within 0.03 kHz;
-- level within 0.4 dB;
-- HNR within 1.1 dB;
-- jitter within 0.003 %.
+On 150 random rows of the synthetic test data, each resynthesized with its own envelope,
+re-measurement matched (median error / 95th percentile):
+- centre, sweep and arch: 0.03 / 0.11 kHz;
+- level: 0.001 / 0.1 dB;
+- HNR: 0.3 / 2.0 dB;
+- jitter: 0.002 / 0.006 %;
+- shimmer: 0.005 / 0.012 %;
+- envelope: RMS 0.002 of the peak.
+
+Without the real envelope, the smooth default left a shimmer floor of about 0.2 %: that floor
+was the envelope.
 
 Limits:
-- Shimmer has a floor of about 0.2 % from the smooth onset and offset.
 - What the features do not hold is not reproduced:
   - contours beyond 2nd order;
   - frequency jumps;
   - bandwidth from outlier frames;
-  - the real envelope shape (synthetic calls look a little bolder);
   - background noise colour.
 - Corners and in-betweens are therefore not equally "real": compare a corner with its
   resynthesis (`synth_syllable(syllable_params(row))`) before reading a morph.
