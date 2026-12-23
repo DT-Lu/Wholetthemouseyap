@@ -32,8 +32,9 @@
 #                       per recording (bar = median): frequency on top, intensity below;
 #                       spread (*_within_sd), neighbour correlation (+ gradual, 0 random,
 #                       − alternating), trend per s, wave p (dashed line = wave_alpha; above each
-#                       column: % of the tested bouts with a significant wave), and the wave
-#                       rate in cycles/s of the significant waves.
+#                       column: % of the tested bouts with a significant wave, and with a
+#                       significant zigzag), and the wave rate in cycles/s of the significant
+#                       waves (red dots = sine waves, purple = zigzags).
 #   <rec>_seq_pNN.png   one row per bout: syllable mean frequency and level against onset time,
 #                       the recording median (dashed), the median of the bout's length band
 #                       (dotted green), the fitted trend, and the fitted wave
@@ -326,6 +327,9 @@ function wave_flag(b, p)
     return isfinite(wp) ? Float64(wp <= o[:wave_alpha]) : NaN
 end
 
+"""1 / 0 / NaN: the bout's wave is a significant zigzag / not / untested (older folders: NaN)."""
+zigzag_flag(b, p) = col(b, Symbol(p, "_is_zigzag"))
+
 """Period (s) of a bout's significant wave; NaN if none (older folders: *_wave_period_s)."""
 function wave_period(b, p)
     hz = col(b, Symbol(p, "_wave_hz"))
@@ -352,13 +356,17 @@ if has_dyn
         nnan = 0
         for (ri, B) in enumerate(recbouts)
             v = [col(b, Symbol(name)) for b in B]
-            ok = filter(isfinite, v)
+            fin = isfinite.(v)
+            ok = v[fin]
             nnan += length(v) - length(ok)
             isempty(ok) && continue
             jit = 0.25 .* (((1:length(ok)) .* 0.618034) .% 1 .- 0.5)   # deterministic jitter
-            sig = endswith(name, "_p") ? (ok .<= o[:wave_alpha]) : falses(length(ok))
-            scatter!(ax, ri .+ jit, ok; color=[q ? (:firebrick, 0.9) : (:steelblue, 0.7) for q in sig],
-                     markersize=7)
+            # wave p and wave rate: red = significant sine wave, purple = significant zigzag
+            kind = endswith(name, "_p") || endswith(name, "_hz") ?
+                   [zigzag_flag(b, p) == 1 ? :zigzag : wave_flag(b, p) == 1 ? :sine : :none for b in B[fin]] :
+                   fill(:none, length(ok))
+            scatter!(ax, ri .+ jit, ok; color=[k === :zigzag ? (:purple, 0.9) : k === :sine ? (:firebrick, 0.9) :
+                                               (:steelblue, 0.7) for k in kind], markersize=7)
             linesegments!(ax, [Point2f(ri - 0.3, median(ok)), Point2f(ri + 0.3, median(ok))];
                           color=:black, linewidth=2.5)
         end
@@ -370,12 +378,15 @@ if has_dyn
         end
         if endswith(name, "_p")
             hlines!(ax, [o[:wave_alpha]]; color=:red, linestyle=:dash)
-            ylims!(ax, -0.02, 1.15)
-            for (ri, B) in enumerate(recbouts)          # share of sinusoidal bouts
-                w = filter(isfinite, [wave_flag(b, p) for b in B])
+            ylims!(ax, -0.02, 1.17)
+            for (ri, B) in enumerate(recbouts)          # share of sinusoidal / zigzag bouts
+                local w = filter(isfinite, [wave_flag(b, p) for b in B])
                 isempty(w) && continue
-                text!(ax, ri, 1.12; text=@sprintf("%.0f%% (%d/%d)", 100mean(w), Int(sum(w)), length(w)),
+                local z = filter(isfinite, [zigzag_flag(b, p) for b in B])
+                text!(ax, ri, 1.14; text=@sprintf("wave %.0f%% (%d/%d)", 100mean(w), Int(sum(w)), length(w)),
                       align=(:center, :top), fontsize=10, color=:firebrick)
+                isempty(z) || text!(ax, ri, 1.07; text=@sprintf("zigzag %.0f%% (%d)", 100mean(z), Int(sum(z))),
+                                    align=(:center, :top), fontsize=10, color=:purple)
             end
         end
         xlims!(ax, 0.4, length(recs) + 0.6)
@@ -441,7 +452,7 @@ if has_dyn
                 t = [num(s.onset_s) for s in ss]
                 y = [col(s, sc) for s in ss]
                 keep = [isfinite(y[i]) && (p != "f" || y[i] > 0) for i in eachindex(y)]
-                pos = findall(keep)                 # position in the bout, for a zigzag's sign
+                order = findall(keep)                # position in the bout, for a zigzag's sign
                 t, y = t[keep], y[keep]
                 g(n) = col(b, Symbol(n))
                 wp = g("$(p)_wave_p")
@@ -464,7 +475,7 @@ if has_dyn
                 isempty(t) && continue
                 scatterlines!(ax, t, y; color=ci == 1 ? :steelblue : :darkorange, markersize=8, linewidth=1)
                 if length(t) >= 3 && all(>(0), diff(t))
-                    tt, yy = dyn_curve(t, y, per; zigzag=zig, pos)
+                    tt, yy = dyn_curve(t, y, per; zigzag=zig, pos=order)
                     lines!(ax, tt, yy; color=wave ? :firebrick : :black, linewidth=2)
                 end
             end

@@ -203,7 +203,7 @@ Two groups of recordings (control vs treated, day 1 vs day 7, …), several file
    differences over its own shared bands, give each animal equal weight and flip
    signs at animal level. Partial overlap requires explicit `--design=paired` to
    compare only shared animals. `--design=unpaired` rejects overlapping IDs.
-3. For `f_is_wave` and `level_is_wave`, match tested bout counts by sampling without
+3. For `f_is_wave`, `level_is_wave`, `f_is_zigzag` and `level_is_zigzag`, match tested bout counts by sampling without
    replacement before testing percentages. Use the smaller count in each animal-band
    pair, or the smallest across contributing animals in each unpaired band. This
    avoids exchanging percentages with unequal denominators. The subset is fixed
@@ -250,6 +250,111 @@ sum to one for a compared feature.
 `plots/batch_significant.png` shows contributing units for significant features,
 the smallest p-values when none pass, or descriptive differences when no test is
 available. Lines join the same mouse. Use `significant_changes(table)` in Julia.
+
+### All features at once: joint test and latent map
+
+The table above tests features one by one. A treatment can instead shift many features a
+little each, none passing FDR alone. `compare_batches` also tests **each animal's whole profile
+at once** and draws it as a map (`src/cartography.jl`).
+
+1. **Profile.** For every included animal (and side, for paired designs) and every feature,
+   the per-animal values of `batch_units.csv` are z-scored *within* (feature, bout-length
+   band) across animals, then averaged over bands. So a bout-length difference between the
+   groups does not leak into the other features, and every feature has the same scale.
+   Features covered by fewer than half the animals are left out; a missing value is 0 (the
+   average animal).
+2. **Statistic.** The squared distance between the two group centroids, ‖Δ‖², over all
+   features. Unpaired: animal labels are permuted (exactly when there are few enough
+   relabelings). Paired: each mouse's B − A profile is sign-flipped. This is the two-group
+   PERMANOVA with Euclidean distance, on z-scores. `rms_shift_sd` = √(‖Δ‖²/features) is the
+   typical shift per feature in SD units, and `shift` lists the per-feature shifts.
+3. **Spread.** A distance test can also respond to one group being more variable. Each
+   group's spread (mean distance to its own centroid) is reported, with a permutation p for
+   its difference (unpaired designs). When `spread_p` is small, the joint p may reflect
+   variability rather than a shift.
+4. **Two feature sets**, each one test: `all` features, and `sequence pattern`
+   (`RHYTHM_FEATURES`: neighbour correlation, wave and zigzag share, wave rate, for frequency
+   and level).
+
+Simulations (8 vs 8 animals, 20 features, 2000 runs each):
+
+| scenario | result |
+|---|---|
+| no difference | joint p ≤ 0.05 in 5.3 % |
+| every feature +0.5 SD | joint test 75 % power; any feature at BH q ≤ 0.05: 27 % |
+| paired, large animal offsets (SD 3), shift 0.4 SD | paired p = 0.0078 (= p_min); unpaired on the same data p = 0.98 |
+| only spread differs (B SD 2.5×) | joint p ≤ 0.05 in 7 %; `spread_p` ≤ 0.05 in 100 % |
+
+**Map.** `latent_map` is a PCA of the same profiles (sign fixed so the largest loading is
+positive). The top row of `plots/batch_map.png` places each animal (dots), the batch centroids
+(diamonds), the same mouse's two sessions joined (paired), and arrows for the features that load
+most on the two shown axes. The title carries the joint p. The bottom row shows every **bout**
+in the same kind of space (bout features z-scored within length bands), with one large dot per
+animal: descriptive only, since bouts of one animal are not independent.
+
+Outputs: `batch_multivariate.csv` (per set: p, p_min, distance, rms shift, spreads, units),
+`batch_map.csv` (animal coordinates), `batch_map_features.csv` (per feature: coverage, shift in SD,
+share of ‖Δ‖², PC1 / PC2 loadings).
+
+Read with care:
+- Correlated features count more: five versions of one quantity weigh five times. The
+  feature list keeps one measure per question, but `all` still contains related pairs
+  (e.g. `n_syllables` and `duration_s`).
+- The joint tests are **not** in the FDR family of the per-feature table. Choose the set
+  before looking; if both sets are confirmatory, halve α (Bonferroni over 2).
+- PCA is unsupervised: the axes show where the animals vary most, not necessarily the batch
+  difference. A clear separation in the map is not a test; the joint p is.
+- No mouse IDs (design `recording`): the map is drawn, without a p.
+
+### Example atlas: what a difference looks like
+
+`julia --project=. scripts/plot_atlas.jl OUTDIR [--level syllable|bout|both] [--axes f1,f2[,f3]] [--dims 2|3] [--n N]`
+
+A grid of spectrograms along the two (or three) features with the smallest p in
+`batch_compare.csv` (significant first), or the features named with `--axes`.
+- **Corners are real calls.** Each is the call nearest the 10th / 90th percentile of every
+  axis feature that is also near the median of the other synthesis parameters, so corners
+  differ mainly along the axes.
+- **Tiles in between are synthesized.** Each comes from a weighted mix of the corners'
+  measured parameters (bilinear, or trilinear with 3 axes), then re-measured: the numbers
+  over each tile are what the pipeline measures on it.
+- With 3 axes there are three grids: third feature low, middle (all synthetic), high.
+- Outputs: `OUTDIR/atlas/<level>_atlas.png`, `<level>_atlas.csv` and `<level>_wav/`, one WAV
+  per tile at the recording rate. Slow it down to listen.
+
+**Synthesis** (`src/synthesis.jl`) uses the measured features as an interpretable latent space.
+- `synth_syllable(syllable_params(row))` draws a tone along the Legendre contour (c0, c1, c2)
+  for the row's duration, then adds frequency and amplitude perturbations, a 2nd harmonic
+  and narrowband noise. Level, jitter, shimmer and HNR are calibrated by re-measuring the
+  synthetic call.
+- `mix_params(corners, weights)` morphs between calls: duration on a log scale, the rest
+  linearly.
+- For bouts, `bout_params(bout, syllables)` takes:
+  - the median syllable as a template;
+  - the timing: n, mean ISI, CV of ISI;
+  - for frequency (`f_mean_khz`) and level (`snr_db`), the bout's base, trend and wave (sine
+    or zigzag, as in `bouts.csv`), plus the residual SD and lag-1 correlation.
+- `mix_bout_params` and `synth_bout` morph bouts in the same way: a midpoint between a zigzag
+  and a flat bout is a half-height zigzag.
+
+On real rows of the synthetic test data, re-measurement matched:
+- centre, sweep and arch within 0.03 kHz;
+- level within 0.4 dB;
+- HNR within 1.1 dB;
+- jitter within 0.003 %.
+
+Limits:
+- Shimmer has a floor of about 0.2 % from the smooth onset and offset.
+- What the features do not hold is not reproduced:
+  - contours beyond 2nd order;
+  - frequency jumps;
+  - bandwidth from outlier frames;
+  - the real envelope shape (synthetic calls look a little bolder);
+  - background noise colour.
+- Corners and in-betweens are therefore not equally "real": compare a corner with its
+  resynthesis (`synth_syllable(syllable_params(row))`) before reading a morph.
+- Synthetic tiles **illustrate** a feature difference. They are not data: never analyse
+  them as recordings.
 
 ## Bouts for a set of recordings
 
@@ -500,7 +605,8 @@ recording, including those outside annotated bouts):
 | is there a rhythm? | `*_wave_amp_*`, `*_wave_r2`, `*_wave_p` | best sinusoid (or zigzag, see `*_wave_shape`) on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
 | is this bout sinusoidal? | `*_is_wave` | 1 = `*_wave_p` ≤ `wave_alpha`, 0 = tested and not (an exact straight line counts as 0), NaN = untested (including insufficient frequency coverage). Its mean is the share of sinusoidal bouts: per recording in `files.csv` (`*_wave_bouts_pct` of `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` |
 | how fast is the wave? | `*_wave_hz` | cycles per second, **only for significant waves** (NaN otherwise: the best period of a noise wave means nothing). Sinusoids are searched from 2 cycles per bout to 1 cycle per 3 syllable intervals, plus the zigzag (1 cycle per 2 syllables: `*_wave_hz` = half the syllable rate), so the possible rates depend on bout duration and syllable rate: compare within length bands, and check `syllable_rate_hz` too (syllables per cycle = `syllable_rate_hz` / `*_wave_hz`) |
-| smooth wave or zigzag? | `*_wave_shape` | for a significant wave: `sine` = smooth wave in time; `zigzag` = up, down, up, … over syllable order, a **regular** alternation (fitted as ±amplitude around the trend, so uneven gaps between syllables do not spoil it; `*_wave_amp_*` = half the up-down step). Empty when not significant. An alternation with breaks (a run of two highs or two lows) is not regular: the shuffle test rejects it, and `*_neighbour_corr` (negative) still shows the tendency. Zigzags count in `*_is_wave` and the share of sinusoidal bouts; to count them apart, use this column in `bouts.csv` |
+| smooth wave or zigzag? | `*_wave_shape` | for a significant wave: `sine` = smooth wave in time; `zigzag` = up, down, up, … over syllable order, a **regular** alternation (fitted as ±amplitude around the trend, so uneven gaps between syllables do not spoil it; `*_wave_amp_*` = half the up-down step). Empty when not significant. An alternation with breaks (a run of two highs or two lows) is not regular: the shuffle test rejects it, and `*_neighbour_corr` (negative) still shows the tendency. Zigzags count in `*_is_wave` and the share of sinusoidal bouts; `*_is_zigzag` counts them apart |
+| is this bout a zigzag? | `*_is_zigzag` | 1 = significant zigzag, 0 = tested and not (sine waves included), NaN = untested. `*_is_wave − *_is_zigzag` marks sine waves. Its mean is the share of zigzag bouts: per recording in `files.csv` (`*_zigzag_bouts_pct`, out of the same `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` / `batch_compare.csv`, with tested bout counts balanced as for `*_is_wave` |
 
 Notes:
 - The share of sinusoidal bouts depends on bout length (more syllables, more power to detect

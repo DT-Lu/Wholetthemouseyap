@@ -199,8 +199,10 @@ function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN
 end
 
 """
-Share of a recording's bouts with a significant wave: `f_wave_bouts_pct`, `f_wave_tested_bouts`
-(and `level_…`). Only bouts long enough to test count (`*_is_wave` not NaN). Pooled over bout
+Share of a recording's bouts with a significant wave: `f_wave_bouts_pct`, `f_wave_tested_bouts`,
+`f_wave_detected_bouts`, and of those with a significant zigzag (`f_zigzag_bouts_pct`, out of
+the same tested bouts; sine share = wave − zigzag), and the same for `level_…`. Only bouts long
+enough to test count (`*_is_wave` not NaN). Pooled over bout
 lengths: longer bouts give the test more power, so compare it between recordings within length
 bands (`compare_files`' `*_is_wave` rows). Pure noise gives about `wave_alpha` × 100 %.
 """
@@ -210,8 +212,13 @@ function _wave_share(bts, fi)
         c = Symbol(p, "_is_wave")
         v = [Float64(getproperty(b, c)) for b in bts if b.file_index == fi && hasproperty(b, c) &&
              getproperty(b, c) isa Real && isfinite(getproperty(b, c))]
-        names = (Symbol(p, "_wave_bouts_pct"), Symbol(p, "_wave_tested_bouts"), Symbol(p, "_wave_detected_bouts"))
-        out = merge(out, NamedTuple{names}((isempty(v) ? NaN : 100 * mean(v), length(v), count(==(1), v))))
+        cz = Symbol(p, "_is_zigzag")
+        z = [Float64(getproperty(b, cz)) for b in bts if b.file_index == fi && hasproperty(b, cz) &&
+             getproperty(b, cz) isa Real && isfinite(getproperty(b, cz))]
+        names = (Symbol(p, "_wave_bouts_pct"), Symbol(p, "_wave_tested_bouts"), Symbol(p, "_wave_detected_bouts"),
+                 Symbol(p, "_zigzag_bouts_pct"))
+        out = merge(out, NamedTuple{names}((isempty(v) ? NaN : 100 * mean(v), length(v), count(==(1), v),
+                                            isempty(z) ? NaN : 100 * mean(z))))
     end
     return out
 end
@@ -223,10 +230,11 @@ const COMPARE_SYLLABLE_FEATURES = (:duration_ms, :center_khz, :sweep_khz, :slope
 _default_features(pp) = pp.adjust_quality ? (COMPARE_SYLLABLE_FEATURES..., ADJUSTED_QUALITY...) : COMPARE_SYLLABLE_FEATURES
 const COMPARE_BOUT_FEATURES = (:n_syllables, :duration_s, :syllable_rate_hz, :mean_isi_ms,
     :cv_isi, :duty_cycle, :ibi_before_s,
-    :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s, :f_is_wave, :f_wave_hz,
-    :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s, :level_is_wave, :level_wave_hz)
+    :f_within_sd_khz, :f_neighbour_corr, :f_trend_khz_per_s, :f_is_wave, :f_is_zigzag,
+    :f_wave_hz, :level_within_sd_db, :level_neighbour_corr, :level_trend_db_per_s, :level_is_wave,
+    :level_is_zigzag, :level_wave_hz)
 """Bout columns that are 0/1: compared as the % of bouts with 1 (mean × 100), not by medians."""
-const PROPORTION_FEATURES = (:f_is_wave, :level_is_wave)
+const PROPORTION_FEATURES = (:f_is_wave, :level_is_wave, :f_is_zigzag, :level_is_zigzag)
 
 """
 Default bout-length bands for comparing bouts (in syllables): [1, 4), [4, 8), [8, 16), [16, 32),

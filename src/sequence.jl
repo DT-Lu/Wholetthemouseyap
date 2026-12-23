@@ -19,6 +19,8 @@
 #   what shape?        *_wave_shape      "sine" (smooth wave in time) or "zigzag" (up, down, up, …
 #                                        over syllable order; a regular alternation), only when
 #                                        significant: "" otherwise
+#                      *_is_zigzag       1 significant zigzag, 0 tested and not (incl. sine waves),
+#                                        NaN untested (same tested bouts as *_is_wave)
 # Step-size measures (mean |Δ|, RAP, RMS second difference, residual SD) were dropped: on
 # mixed synthetic sequences they correlate ≥ 0.9 with each other and with within_sd /
 # neighbour_corr, which together carry the same information.
@@ -160,7 +162,7 @@ end
 
 Bout columns `<prefix>_within_sd_<unit>`, `<prefix>_neighbour_corr`,
 `<prefix>_trend_<unit>_per_s`, `<prefix>_wave_amp_<unit>`, `<prefix>_wave_r2`, `<prefix>_wave_p`,
-`<prefix>_is_wave`, `<prefix>_wave_hz` and `<prefix>_wave_shape` from
+`<prefix>_is_wave`, `<prefix>_is_zigzag`, `<prefix>_wave_hz` and `<prefix>_wave_shape` from
 `sequence_features(v; t=onsets, wave_alpha)`.
 
 `is_wave` is 1.0 when `wave_p ≤ wave_alpha`, 0.0 when the wave was tested and is not
@@ -169,7 +171,8 @@ significant (or the bout is an exact straight line), NaN when the bout is too sh
 from 2 cycles per bout to 1 cycle per 2 syllable intervals (a zigzag: `wave_hz` ≈ half the
 syllable rate), so they depend on bout duration and syllable rate: compare them within
 bout-length bands (as `compare_files` does). `wave_shape` = `"sine"` / `"zigzag"` for a
-significant wave, `""` otherwise.
+significant wave, `""` otherwise. `is_zigzag` is 1 for a significant zigzag, 0 for any other
+tested bout (sine waves included), NaN when untested: `is_wave − is_zigzag` marks sine waves.
 """
 function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractString, positive::Bool=true,
                            wave_alpha::Real=0.05, wave_band=nothing)
@@ -178,9 +181,11 @@ function _dynamics_columns(v, onsets; prefix::AbstractString, unit::AbstractStri
     sig = isfinite(s.wave_p) && s.wave_p <= wave_alpha
     is_wave = isfinite(s.wave_p) ? Float64(sig) : s.wave_amplitude == 0 ? 0.0 : NaN
     names = Symbol.(("$(P)_within_sd_$U", "$(P)_neighbour_corr", "$(P)_trend_$(U)_per_s",
-                     "$(P)_wave_amp_$U", "$(P)_wave_r2", "$(P)_wave_p", "$(P)_is_wave", "$(P)_wave_hz",
+                     "$(P)_wave_amp_$U", "$(P)_wave_r2", "$(P)_wave_p", "$(P)_is_wave", "$(P)_is_zigzag", "$(P)_wave_hz",
                      "$(P)_wave_shape", "$(P)_wave_search_min_hz", "$(P)_wave_search_max_hz"))
     return NamedTuple{names}((s.within_sd, s.neighbour_corr, s.trend_per_t, s.wave_amplitude,
-                              s.wave_r2, s.wave_p, is_wave, sig ? 1 / s.wave_period : NaN,
+                              s.wave_r2, s.wave_p, is_wave,
+                              isnan(is_wave) ? NaN : Float64(sig && s.wave_shape == "zigzag"),
+                              sig ? 1 / s.wave_period : NaN,
                               sig ? s.wave_shape : "", s.search_min, s.search_max))
 end
