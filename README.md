@@ -149,8 +149,9 @@ from held-out animals and recording setups. Set them with `FeatureParams`.
   adjusted values can leave the raw range, and intervals condition on the fitted slopes.
   Enabling this option also adds three outcomes to the default FDR family.
 * `--wave-band=1.1,3.0` is an example of a prespecified search interval in Hz. The
-  default uses each bout's own range. `*_wave_search_min_hz` and `*_wave_search_max_hz`
-  record that native support. A bout must cover the entire requested band to enter
+  default uses each bout's own range (plus the zigzag). `*_wave_search_min_hz` and
+  `*_wave_search_max_hz` record that native support (the max is the zigzag's rate). A fixed
+  band is searched as given, without the zigzag candidate. A bout must cover the entire requested band to enter
   the denominator. `files.csv` includes the requested limits and counts of tested and
   detected bouts. A common grid cannot equalize power or rule out autocorrelated noise.
   The shuffle test measures evidence against random order.
@@ -301,7 +302,7 @@ Plots go to `<folder>/plots`:
   correlation, trend per s, wave p (red dots = p ≤ `wave_alpha`: the value in `files.csv` that the pipeline used for the trend column, default 0.05; set it with `PipelineParams(wave_alpha=…)`; above each column: % of the tested bouts that are sinusoidal, k/n), and the wave rate (cycles/s) of the significant waves.
 - `<recording>_seq_pNN.png`: one row per bout (`--seq-rows`, default 6), showing syllable
   mean frequency and level against onset time. Each panel draws the recording median
-  (dashed), the median of the bout's length band (dotted green), the fitted trend (black), and the fitted wave (red, only when its p ≤ α). The
+  (dashed), the median of the bout's length band (dotted green), the fitted trend (black), and the fitted wave (red, only when its p ≤ α; a significant zigzag is drawn through the syllables). The
   bout's column values are in the panel title. The y axis is the same for every bout of a
   recording (one range per measure, over all its pages), so bouts compare by eye. Use these pages to check what a number
   means before you trust it. No audio needed.
@@ -496,14 +497,25 @@ recording, including those outside annotated bouts):
 | how much do the syllables vary? | `*_within_sd_*` | SD of the bout's syllable values |
 | gradual, random or alternating? | `*_neighbour_corr` | correlation of neighbouring syllables after removing the straight-line trend: **+** each syllable close to the previous (gradual), **≈ 0** random order, **−** up-down alternation. NaN with fewer than 8 neighbouring pairs |
 | drifting up or down? | `f_trend_khz_per_s`, `level_trend_db_per_s` | slope over onset time: of a plain straight line, unless the wave is significant (`*_wave_p` ≤ `wave_alpha`, default 0.05, recorded in `files.csv`); then of the line fitted together with the wave, so an unfinished last cycle is not counted as drift. Matches the line drawn on the sequence pages |
-| is there a rhythm? | `*_wave_amp_*`, `*_wave_r2`, `*_wave_p` | best sinusoid on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
+| is there a rhythm? | `*_wave_amp_*`, `*_wave_r2`, `*_wave_p` | best sinusoid (or zigzag, see `*_wave_shape`) on top of the trend. R² = share of the variance left by the line that the wave explains. **Read `*_wave_p` first**: the search over 300 periods gives noise a high R² (median 0.4 at 12 syllables), and `*_wave_p` is a shuffle test of that R² which accounts for the search. Needs 12 syllables |
 | is this bout sinusoidal? | `*_is_wave` | 1 = `*_wave_p` ≤ `wave_alpha`, 0 = tested and not (an exact straight line counts as 0), NaN = untested (including insufficient frequency coverage). Its mean is the share of sinusoidal bouts: per recording in `files.csv` (`*_wave_bouts_pct` of `*_wave_tested_bouts`), and compared as a % within length bands in `compare.csv` |
-| how fast is the wave? | `*_wave_hz` | cycles per second, **only for significant waves** (NaN otherwise: the best period of a noise wave means nothing). The search runs from 2 cycles per bout to 1 cycle per 3 syllable intervals, so the possible rates depend on bout duration and syllable rate: compare within length bands, and check `syllable_rate_hz` too (syllables per cycle = `syllable_rate_hz` / `*_wave_hz`). An up-down zigzag every syllable is faster than this range: it shows as a negative `*_neighbour_corr`, not as a wave |
+| how fast is the wave? | `*_wave_hz` | cycles per second, **only for significant waves** (NaN otherwise: the best period of a noise wave means nothing). Sinusoids are searched from 2 cycles per bout to 1 cycle per 3 syllable intervals, plus the zigzag (1 cycle per 2 syllables: `*_wave_hz` = half the syllable rate), so the possible rates depend on bout duration and syllable rate: compare within length bands, and check `syllable_rate_hz` too (syllables per cycle = `syllable_rate_hz` / `*_wave_hz`) |
+| smooth wave or zigzag? | `*_wave_shape` | for a significant wave: `sine` = smooth wave in time; `zigzag` = up, down, up, … over syllable order, a **regular** alternation (fitted as ±amplitude around the trend, so uneven gaps between syllables do not spoil it; `*_wave_amp_*` = half the up-down step). Empty when not significant. An alternation with breaks (a run of two highs or two lows) is not regular: the shuffle test rejects it, and `*_neighbour_corr` (negative) still shows the tendency. Zigzags count in `*_is_wave` and the share of sinusoidal bouts; to count them apart, use this column in `bouts.csv` |
 
 Notes:
 - The share of sinusoidal bouts depends on bout length (more syllables, more power to detect
   a wave), and pure noise gives about `wave_alpha` (5 %) sinusoidal bouts. Compare it between
   recordings through the length-matched `*_is_wave` rows, not through `files.csv`'s pooled %.
+- The zigzag is one extra candidate in the same shuffle test, not a wider band of sinusoids.
+  In simulations (24 syllables, 600 paired runs) it left the false-positive rate (5.3 %) and the
+  power for weak slow and fast waves (0.42 vs 0.42, 0.46 vs 0.46) unchanged, and found weak
+  zigzags (amplitude = noise SD) 70 % of the time, against 0 % before. It is fitted over
+  syllable order rather than as a fast sinusoid in time because a time sinusoid matches a
+  zigzag only while the syllables are evenly spaced (one sinusoid at that rate missed a zigzag
+  with 15 % gap jitter, and a band of them only just caught one at 30 %, p = 0.05; the
+  order-based candidate found both at p = 0.005).
+  `sequence_features(...; zigzag=false)` gives the previous search; a fixed `--wave-band`
+  searches its band as given, without the zigzag.
 - Differences and neighbour pairs never span a syllable without a valid value.
 - dB differences are already ratios, so the intensity columns have no %-versions.
 - Step-size columns (mean |Δ|, RAP, RMS second difference, residual SD) were dropped. On

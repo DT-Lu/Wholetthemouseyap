@@ -386,9 +386,18 @@ if has_dyn
     @info "wrote bout_dynamics.png"
 end
 
-"""Trend (+ wave when `period` is finite) refitted on (t, y), as `sequence_features` fits it."""
-function dyn_curve(t, y, period)
+"""
+Trend (+ wave when `period` is finite) refitted on (t, y), as `sequence_features` fits it.
+A zigzag (`pos` = each value's position in the bout, for the ±1 alternation) is drawn
+through the syllables: line + amplitude × (−1)^position.
+"""
+function dyn_curve(t, y, period; zigzag::Bool=false, pos=eachindex(t))
     xc = t .- first(t)
+    if zigzag && isfinite(period)
+        alt = Float64.((-1) .^ pos)
+        c = hcat(ones(length(t)), xc, alt) \ y
+        return t, c[1] .+ c[2] .* xc .+ c[3] .* alt
+    end
     X = isfinite(period) ? hcat(ones(length(t)), xc, sinpi.(2xc ./ period), cospi.(2xc ./ period)) :
         hcat(ones(length(t)), xc)
     c = X \ y
@@ -426,22 +435,25 @@ if has_dyn
             local fig = Figure(size=(1500, 260 * length(page) + 60))
             Label(fig[0, 1:2], "$(rec.file) — syllable sequences per bout (dashed = recording median, dotted green = median " *
                   "of its bout-length band, " *
-                  "line = trend, curve = wave with p ≤ $(o[:wave_alpha]))"; fontsize=16, tellwidth=false)
+                  "line = trend, red = wave or zigzag with p ≤ $(o[:wave_alpha]))"; fontsize=16, tellwidth=false)
             for (ri, b) in enumerate(page), (ci, (p, u, U, sc, rc, what)) in enumerate(DYN)
                 ss = sort([s for s in S if s.bout == b.bout]; by=s -> s.onset_s)
                 t = [num(s.onset_s) for s in ss]
                 y = [col(s, sc) for s in ss]
                 keep = [isfinite(y[i]) && (p != "f" || y[i] > 0) for i in eachindex(y)]
+                pos = findall(keep)                 # position in the bout, for a zigzag's sign
                 t, y = t[keep], y[keep]
                 g(n) = col(b, Symbol(n))
                 wp = g("$(p)_wave_p")
                 per = wave_period(b, p)
                 wave = isfinite(per)
+                zig = wave && hasproperty(b, Symbol(p, "_wave_shape")) &&
+                      string(coalesce(getproperty(b, Symbol(p, "_wave_shape")), "")) == "zigzag"
                 ttl = @sprintf("bout %d, %s: SD %s %s · neighbour r %s · trend %s %s/s · wave p %s%s",
                                b.bout, what, fmt(g("$(p)_within_sd_$u")), U, fmt(g("$(p)_neighbour_corr")),
                                fmt(g("$(p)_trend_$(u)_per_s")), U, fmt(wp; d=3),
-                               wave ? @sprintf(" (%s %s, %s cycles/s)", fmt(g("$(p)_wave_amp_$u")), U,
-                                               fmt(1 / per)) : "")
+                               wave ? @sprintf(" (%s%s %s, %s cycles/s)", zig ? "zigzag, " : "",
+                                               fmt(g("$(p)_wave_amp_$u")), U, fmt(1 / per)) : "")
                 ax = Axis(fig[ri, ci]; title=ttl, titlesize=12, titlealign=:left, ylabel=U,
                           xlabel=ri == length(page) ? "onset (s)" : "")
                 ylim[ci] === nothing || ylims!(ax, ylim[ci]...)
@@ -452,7 +464,7 @@ if has_dyn
                 isempty(t) && continue
                 scatterlines!(ax, t, y; color=ci == 1 ? :steelblue : :darkorange, markersize=8, linewidth=1)
                 if length(t) >= 3 && all(>(0), diff(t))
-                    tt, yy = dyn_curve(t, y, per)
+                    tt, yy = dyn_curve(t, y, per; zigzag=zig, pos)
                     lines!(ax, tt, yy; color=wave ? :firebrick : :black, linewidth=2)
                 end
             end
