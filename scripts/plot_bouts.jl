@@ -917,9 +917,12 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
         isempty(between) || hist!(axd, between; bins, color=(gcolor(cgroups[2]), 0.75),
                                   label=@sprintf("%s: %d, median %+.2f", paired ? "animals (own shift)" : "across-batch pairs", length(between), median(between)))
         xlims!(axd, -1.05, 1.05)
+        # headroom, so the legend and the note never sit on a bar
+        top_n = maximum((count(x -> lo <= x < lo + step(bins), w) for w in (within, between) for lo in bins); init=1)
+        ylims!(axd, 0, 1.4top_n)
         axislegend(axd; position=:lt)
         text!(axd, 0.99, 0.97; space=:relative, align=(:right, :top), fontsize=13, color=:gray25,
-              text="+1: shifts exactly along the vector\n0: unrelated   −1: opposite\n(group vector left-one-out)")
+              text="+1: shifts exactly along the vector\n0: unrelated   −1: opposite\n(group vector: leave-one-out)")
     end
     resize_to_layout!(fig)
     save(joinpath(outdir, file), fig)
