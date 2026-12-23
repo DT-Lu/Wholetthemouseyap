@@ -65,7 +65,7 @@ median syllable intervals (`n_grid` sinusoids in time), plus, with `zigzag=true`
 between syllables do not spoil it. A zigzag is a wave of one cycle per 2 syllables; its
 `wave_period` is 2 median syllable intervals and `wave_shape` is `"zigzag"` (else `"sine"`).
 It is one extra candidate in the same test: in paired simulations it left the false-positive
-rate and the power for slow and fast waves unchanged (see README). `wave_p` is the share of `n_perm`
+rate and the power for slow and fast waves unchanged (see docs/reference.md). `wave_p` is the share of `n_perm`
 shuffles of the values (same times) whose best R² is at least as high, so it accounts for
 the whole search: only a **regular** zigzag (or wave) is significant.
 With `wave_band=(low, high)` in cycles per time unit, search the same grid in all bouts.

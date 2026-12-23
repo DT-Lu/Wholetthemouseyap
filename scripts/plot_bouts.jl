@@ -62,7 +62,7 @@
 #   --seq-rows=6      bouts per sequence page
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
-using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random
+using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random, LinearAlgebra
 # larger text everywhere: these figures are read on screen and in slides
 set_theme!(Theme(fontsize=17, Axis=(titlesize=16, titlefont=:bold, xlabelsize=16, ylabelsize=16,
                                     xticklabelsize=14, yticklabelsize=14),
@@ -603,11 +603,15 @@ if has_dyn
     end
 end
 
-# ── cartography: where the syllables / bouts lie, with real examples of each type ──
-# Each syllable (bout) is a point in a 2-D map of all its compared features: z-scored over all
-# syllables (bouts: within their length band, as compared), PCA. k-means on the first PCs gives
-# 5 types; for each type and each batch (or recording, without batches) the real call nearest
-# the type's centre is shown as a spectrogram, with the share of that batch's calls of that type.
+# ── cartography, after Latent Space Cartography (Liu et al. 2019, uwdata/latent-space-cartography) ──
+# Each syllable (bout) is a point in the space of all its compared features, z-scored over all
+# syllables (bouts: within their length band, as compared). With two batches the map is LSC's
+# focus view: x = the attribute vector (batch centroid difference; each animal weighs the same),
+# y = the largest variation left. Panels: (a) the map with 5 k-means types and, per type, the
+# real call of each batch nearest its centre (a representative pair, drawn as an arrow);
+# (b) real calls nearest equally spaced steps along the vector; (c) the vector feature by
+# feature; (d) vector score: cosine of each animal's own shift with the (leave-one-out) vector,
+# against differences between animals of the same batch. Without two batches: PCA map, (a) only.
 # Descriptive: calls of one animal are not independent (the animal-level joint test is
 # batch_multivariate.csv from compare_batches).
 const N_TYPES = 5
@@ -663,16 +667,20 @@ function kmeans_pp(X, k; seed=1, iters=100)
     return lab, C
 end
 
-const CARTO_AUDIO = Dict{Any,Any}()
+const CARTO_LAST = Ref{Any}(nothing)      # (key, audio): one recording in memory at a time
+const CARTO_FLOOR = Dict{Any,Any}()       # noise floor per recording (small)
+carto_path(rec) = rec.audio === missing || !isfile(string(rec.audio)) ? "" : string(rec.audio)
 const csp = FeatureParams().spec
 function carto_audio(rec)
-    get!(CARTO_AUDIO, recording_key(rec)) do
-        a = rec.audio === missing ? "" : string(rec.audio)
-        (isempty(a) || !isfile(a)) && return nothing
-        x, fs = load_audio(a; channel=max(1, rec.channel))
-        x = Float64.(x)
-        (x, Float64(fs), reshape(noise_floor(x, fs, csp), :, 1))
+    isempty(carto_path(rec)) && return nothing
+    key = recording_key(rec)
+    if CARTO_LAST[] === nothing || CARTO_LAST[][1] != key
+        CARTO_LAST[] = nothing             # free the previous recording first
+        CARTO_LAST[] = (key, load_audio(carto_path(rec); channel=max(1, rec.channel)))
     end
+    x, fs = CARTO_LAST[][2]
+    fl = get!(() -> reshape(noise_floor(x, fs, csp), :, 1), CARTO_FLOOR, key)
+    return x, fs, fl
 end
 recof = Dict(recording_key(r) => r for r in recs)
 
@@ -684,118 +692,237 @@ function carto_spec(x, fs, fl, t0, T)
     return clamp.(10 .* log10.(S ./ fl .+ 1e-12), 0, o[:db_max])
 end
 
+"""Spectrogram tile of row `r` (common duration `T`) in `pos`, framed in `color`."""
+function spec_tile!(pos, r, T, what; color=:black, title="", width=nothing, height=140)
+    axs = Axis(pos; height, title, titlesize=13, titlecolor=color, (width === nothing ? (;) : (; width))...)
+    hidedecorations!(axs)
+    axs.spinewidth = 3
+    axs.leftspinecolor = axs.rightspinecolor = axs.topspinecolor = axs.bottomspinecolor = color
+    a = carto_audio(recof[recording_key(r)])
+    a === nothing && return axs
+    x, fs, fl = a
+    t0 = num(what == "syllables" ? r.onset_s : r.onset) - (what == "syllables" ? 0.005 : 0.03)
+    Zs = carto_spec(x, fs, fl, t0, T)
+    _, freqs = band_bins(fs, csp)
+    heatmap!(axs, range(0, T; length=size(Zs, 2)), freqs ./ 1000, permutedims(Zs); colormap=:grays,
+             colorrange=(0, o[:db_max]))
+    ylims!(axs, 30, min(110, fs / 2000))
+    return axs
+end
+
+cosine(a, b) = (na = sqrt(sum(abs2, a)); nb = sqrt(sum(abs2, b)); na > 0 && nb > 0 ? sum(a .* b) / (na * nb) : NaN)
+
 function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     length(rows) >= 2N_TYPES || return
     keep, Z, F = zprofile(rows, feats; band)
     (length(keep) >= 2N_TYPES && length(F) >= 2) || return
     R = rows[keep]
-    coords, load, ex = latent_map(Z; k=min(5, length(F)))
-    lab, C = kmeans_pp(coords, N_TYPES; seed=1)
-    K = size(C, 1)
-    order_ = sortperm([count(==(c), lab) for c in 1:K]; rev=true)          # biggest type first
     grp = [group_of[recording_key(r)] for r in R]
-    G = length(cgroups) <= 4 ? cgroups : ["all"]                            # example columns
+    rk = [recording_key(r) for r in R]
+    n = size(Z, 1)
+    mu = vec(mean(Z; dims=1))
+    X = Z .- mu'
+    # ── the map: attribute vector (LSC "focus view") with two batches, else plain PCA ──
+    # unit = one animal in one batch (its recordings pooled); without mouse IDs, one recording
+    mouse(k) = hasproperty(recof[k], :mouse_id) ? string(recof[k].mouse_id) : string(k)
+    paired = hasproperty(first(recs), :design) && string(first(recs).design) == "paired"
+    uk = [(g, mouse(k)) for (g, k) in zip(grp, rk)]
+    units = unique(uk)
+    if paired && length(cgroups) == 2                    # paired: only mice present in both batches
+        filter!(u -> all(g -> (g, u[2]) in uk, cgroups), units)
+    end
+    ucen = Dict(u => vec(mean(Z[uk .== Ref(u), :]; dims=1)) for u in units)
+    gcen(g; skip=()) = (us = [u for u in units if u[1] == g && !(u in skip)];
+                        isempty(us) ? fill(NaN, length(F)) : vec(mean(reduce(hcat, [ucen[u] for u in us]); dims=2)))
+    vec_mode = batch_col && length(cgroups) == 2 &&
+               all(g -> any(u -> u[1] == g, units), cgroups)
+    local v, vhat, u1, xs, ys, xlab, ylab, load, ex
+    if vec_mode
+        gA, gB = cgroups
+        # group centroid = mean of the animals' centroids: each animal weighs the same
+        v = gcen(gB) .- gcen(gA)
+        vhat = v ./ max(sqrt(sum(abs2, v)), 1e-12)
+        xs = X * vhat
+        Xo = X .- xs * vhat'                                   # what the vector does not explain
+        u1 = svd(Xo).V[:, 1]
+        u1[argmax(abs.(u1))] < 0 && (u1 = -u1)
+        ys = Xo * u1
+        tot = sum(abs2, X)
+        xlab = @sprintf("%s → %s direction (SD; %.0f%% of variance)", gA, gB, 100sum(abs2, xs) / tot)
+        ylab = @sprintf("largest remaining variation (SD; %.0f%%)", 100sum(abs2, ys) / tot)
+    else
+        coords, load, ex = latent_map(Z; k=2)
+        xs, ys = coords[:, 1], coords[:, 2]
+        xlab, ylab = @sprintf("PC1 (%.0f%%)", 100ex[1]), @sprintf("PC2 (%.0f%%)", 100ex[2])
+    end
+    plane(p) = vec_mode ? (sum((p .- mu) .* vhat), sum(((p .- mu) .- sum((p .- mu) .* vhat) .* vhat) .* u1)) :
+                          (q = (p .- mu)' * load; (q[1], q[2]))
+    # ── 5 types (k-means on all features) and the real call of each batch nearest each centre ──
+    lab, C = kmeans_pp(Z, N_TYPES; seed=1)
+    K = size(C, 1)
+    order_ = sortperm([count(==(c), lab) for c in 1:K]; rev=true)
+    G = length(cgroups) <= 4 ? cgroups : ["all"]
     ingroup(i, g) = g == "all" || grp[i] == g
-    # the real call of each group nearest each type's centre
+    d2(i, p) = sum(abs2, Z[i, :] .- p)
     ex_idx = [begin
-                  cand = findall(i -> ingroup(i, g) && lab[i] == c, eachindex(R))
-                  isempty(cand) && (cand = findall(i -> ingroup(i, g), eachindex(R)))
-                  isempty(cand) ? 0 : cand[argmin([sum(abs2, coords[i, :] .- C[c, :]) for i in cand])]
+                  cand = findall(i -> ingroup(i, g) && lab[i] == c, 1:n)
+                  isempty(cand) ? 0 : cand[argmin([d2(i, C[c, :]) for i in cand])]
               end for c in order_, g in G]
-    share(c, g) = (m = count(i -> ingroup(i, g), eachindex(R)); m == 0 ? NaN : 100 * count(i -> ingroup(i, g) && lab[i] == c, eachindex(R)) / m)
-    # common thumbnail duration
-    durs = [offset(R[i]) - onset(R[i]) for i in ex_idx if i > 0]
+    share(c, g) = (m = count(i -> ingroup(i, g), 1:n); m == 0 ? NaN : 100count(i -> ingroup(i, g) && lab[i] == c, 1:n) / m)
+    # ── walk along the vector: the real call nearest each step (LSC interpolation, real calls only) ──
+    NW = 7
+    steps = vec_mode ? collect(range(quantile(xs, 0.05), quantile(xs, 0.95); length=NW)) : Float64[]
+    walk = [argmin([sum(abs2, X[i, :] .- s .* vhat) for i in 1:n]) for s in steps]
+    durs = [offset(R[i]) - onset(R[i]) for i in vcat(vec(ex_idx), walk) if i > 0]
     T = min(what == "syllables" ? 0.2 : 2.0, maximum(durs; init=0.02)) + (what == "syllables" ? 0.01 : 0.06)
-    has_audio = any(i -> i > 0 && carto_audio(recof[recording_key(R[i])]) !== nothing, ex_idx)
-
+    has_audio = any(i -> i > 0 && !isempty(carto_path(recof[recording_key(R[i])])), ex_idx)
     tw = what == "syllables" ? 230 : 420
-    fig = Figure(size=(950 + (has_audio ? length(G) * tw + 170 : 0), 1000))
-    Label(fig[0, 1:(has_audio ? length(G) + 2 : 1)],
-          "$(uppercasefirst(what)) cartography — PCA of all compared features (z-scores$(what == "bouts" ? " within length bands" : "")); " *
-          "× = centres of $K types (k-means), rings = the real $(what == "bouts" ? "bout" : "syllable") nearest each centre" *
-          (G == ["all"] ? "" : " in each $(batch_col ? "batch" : "recording")") *
-          "\n% = share of the $(batch_col ? "batch" : "recording")'s $what of that type. Descriptive: $what of one animal are not independent.";
-          fontsize=17, tellwidth=false)
-    ax = Axis(fig[1:K, 1]; xlabel=@sprintf("PC1 (%.0f%%)", 100ex[1]), ylabel=@sprintf("PC2 (%.0f%%)", 100ex[2]),
-              width=820, height=820, title="$(length(R)) $what, $(length(F)) features", titlesize=16)
+
+    fig = Figure(size=(1800, 1800))
+    ncol = has_audio ? length(G) + 2 : 1
+    Label(fig[0, 1:ncol], "$(uppercasefirst(what)) cartography — features z-scored$(what == "bouts" ? " within bout-length bands" : ""); " *
+          (vec_mode ? "x = the $(cgroups[1]) → $(cgroups[2]) attribute vector (difference of the batch centroids), " *
+                      "y = the largest variation left" : "PCA") *
+          "\nDescriptive: $what of one animal are not independent (animal-level test: batch_multivariate.csv).";
+          fontsize=18, tellwidth=false)
+    ax = Axis(fig[1:K, 1]; xlabel=xlab, ylabel=ylab, width=820, height=820,
+              title=vec_mode ? "(a) focus view — $(length(R)) $what, $(length(F)) features; arrows = representative pairs" :
+                               "$(length(R)) $what, $(length(F)) features", titlesize=16)
     rng = Xoshiro(2)
     for g in cgroups
         ii = findall(==(g), grp)
         isempty(ii) && continue
         jj = length(ii) > 3000 ? ii[randperm(rng, length(ii))[1:3000]] : ii
-        scatter!(ax, coords[jj, 1], coords[jj, 2]; color=(gcolor(g), 0.25), markersize=5)
+        scatter!(ax, xs[jj], ys[jj]; color=(gcolor(g), 0.25), markersize=5)
     end
-    for g in cgroups                                                     # group centroids
-        ii = findall(==(g), grp)
-        isempty(ii) && continue
-        scatter!(ax, [mean(coords[ii, 1])], [mean(coords[ii, 2])]; color=gcolor(g), marker=:diamond,
-                 markersize=24, strokecolor=:black, strokewidth=2)
-    end
-    # axes limits from the bulk, so a few outliers do not shrink the map
-    qx = quantile(coords[:, 1], (0.005, 0.995)); qy = quantile(coords[:, 2], (0.005, 0.995))
-    padx, pady = 0.08 * (qx[2] - qx[1]), 0.08 * (qy[2] - qy[1])
+    qx = quantile(xs, (0.005, 0.995)); qy = quantile(ys, (0.005, 0.995))
+    padx, pady = 0.1 * (qx[2] - qx[1]), 0.1 * (qy[2] - qy[1])
     limits!(ax, qx[1] - padx, qx[2] + padx, qy[1] - pady, qy[2] + pady)
-    # loading arrows: the features that shape the two axes most
-    L = load[:, 1:2]
-    sc = 0.45 * min(qx[2] - qx[1], qy[2] - qy[1]) / max(maximum(sqrt.(sum(abs2, L; dims=2))), 1e-9)
-    len = vec(sqrt.(sum(abs2, L; dims=2)))
-    # only the arrows that shape the map: short ones would pile their labels up at the centre
-    for j in filter(j -> len[j] >= 0.4 * maximum(len), sortperm(len; rev=true)[1:min(6, end)])
-        arrows2d!(ax, [0.0], [0.0], [sc * L[j, 1]], [sc * L[j, 2]]; color=(:gray20, 0.8), shaftwidth=2,
-                  tipwidth=10, tiplength=10)
-        # label inside the map from the tip (never cut by the axis edge), with a white halo
-        textlabel!(ax, Point2f(sc * L[j, 1], sc * L[j, 2]); text=string(F[j]), fontsize=14, font=:bold,
-                        text_align=(L[j, 1] >= 0 ? :right : :left, L[j, 2] >= 0 ? :bottom : :top),
-                        offset=(0, L[j, 2] >= 0 ? 8 : -8), background_color=(:white, 0.8), strokewidth=0,
-                        padding=2)
+    if vec_mode
+        # the attribute vector itself, centroid to centroid, and the walk's steps
+        (ax0, ay0), (ax1, ay1) = plane(gcen(cgroups[1])), plane(gcen(cgroups[2]))
+        arrows2d!(ax, [ax0], [ay0], [ax1 - ax0], [ay1 - ay0]; color=:black, shaftwidth=4, tipwidth=16, tiplength=14)
+        for (k, s) in enumerate(steps)
+            scatter!(ax, [s], [qy[1] - 0.5pady]; marker=:utriangle, color=:black, markersize=14)
+            text!(ax, s, qy[1] - 0.5pady; text=string('a' + k - 1), offset=(0, 9), align=(:center, :bottom),
+                  fontsize=14, font=:bold)
+        end
+    else
+        L = load[:, 1:2]
+        len = vec(sqrt.(sum(abs2, L; dims=2)))
+        sc = 0.45 * min(qx[2] - qx[1], qy[2] - qy[1]) / max(maximum(len), 1e-9)
+        for j in filter(j -> len[j] >= 0.4maximum(len), sortperm(len; rev=true)[1:min(6, end)])
+            arrows2d!(ax, [0.0], [0.0], [sc * L[j, 1]], [sc * L[j, 2]]; color=(:gray20, 0.8), shaftwidth=2,
+                      tipwidth=10, tiplength=10)
+            textlabel!(ax, Point2f(sc * L[j, 1], sc * L[j, 2]); text=string(F[j]), fontsize=14, font=:bold,
+                       text_align=(L[j, 1] >= 0 ? :right : :left, L[j, 2] >= 0 ? :bottom : :top),
+                       offset=(0, L[j, 2] >= 0 ? 8 : -8), background_color=(:white, 0.8), strokewidth=0, padding=2)
+        end
     end
-    # type centres and the chosen examples
-    # examples first (rings), then the type centres (cross) with their number beside, haloed
-    for (t, c) in enumerate(order_), (gi, g) in enumerate(G)
-        i = ex_idx[t, gi]
-        i > 0 || continue
-        scatter!(ax, [coords[i, 1]], [coords[i, 2]]; color=:transparent, markersize=18,
-                 strokecolor=g == "all" ? :black : gcolor(g), strokewidth=3)
+    for g in cgroups                                                      # batch / recording centroids
+        any(==(g), grp) || continue
+        cx, cy = vec_mode ? plane(gcen(g)) : (mean(xs[grp .== g]), mean(ys[grp .== g]))
+        scatter!(ax, [cx], [cy]; color=gcolor(g), marker=:diamond, markersize=24, strokecolor=:black, strokewidth=2)
     end
+    # representative pairs: one arrow per type from the first batch's example to the second's
+    paircos = fill(NaN, K)
     for (t, c) in enumerate(order_)
-        scatter!(ax, [C[c, 1]], [C[c, 2]]; color=:black, marker=:xcross, markersize=16)
-        # number on the side away from the map centre (where the batch centroids sit)
-        right, up = C[c, 1] >= 0, C[c, 2] >= 0
-        textlabel!(ax, Point2f(C[c, 1], C[c, 2]); text=string(t), text_align=(right ? :left : :right, up ? :bottom : :top),
-                   offset=(right ? 9 : -9, up ? 7 : -7),
-                   fontsize=20, font=:bold, background_color=(:white, 0.85), strokecolor=:black, strokewidth=1.5,
-                   padding=3)
+        for (gi, g) in enumerate(G)
+            i = ex_idx[t, gi]
+            i > 0 && scatter!(ax, [xs[i]], [ys[i]]; color=:transparent, markersize=18,
+                              strokecolor=g == "all" ? :black : gcolor(g), strokewidth=3)
+        end
+        if length(G) >= 2 && ex_idx[t, 1] > 0 && ex_idx[t, 2] > 0
+            i, j = ex_idx[t, 1], ex_idx[t, 2]
+            arrows2d!(ax, [xs[i]], [ys[i]], [xs[j] - xs[i]], [ys[j] - ys[i]]; color=(:gray25, 0.9), shaftwidth=1.5,
+                      tipwidth=9, tiplength=9)
+            vec_mode && (paircos[t] = cosine(Z[j, :] .- Z[i, :], v))
+        end
+        px, py = plane(C[c, :])
+        scatter!(ax, [px], [py]; color=:black, marker=:xcross, markersize=16)
+    end
+    # type numbers: each in the corner (of its ×) farthest from the labels placed so far, in pixels
+    sx, sy = 820 / (qx[2] - qx[1] + 2padx), 820 / (qy[2] - qy[1] + 2pady)
+    placed = Tuple{Float64,Float64}[]
+    for (t, c) in enumerate(order_)
+        px, py = plane(C[c, :])
+        best, bestd = (1, 1), -Inf
+        for (dx, dy) in ((1, 1), (-1, 1), (1, -1), (-1, -1))
+            lx, ly = px * sx + dx * 22, py * sy + dy * 22          # label centre, pixels
+            d = isempty(placed) ? Inf : minimum(hypot(lx - a, ly - b) for (a, b) in placed)
+            d > bestd && ((best, bestd) = ((dx, dy), d))
+        end
+        dx, dy = best
+        push!(placed, (px * sx + dx * 22, py * sy + dy * 22))
+        textlabel!(ax, Point2f(px, py); text=string(t), text_align=(dx > 0 ? :left : :right, dy > 0 ? :bottom : :top),
+                   offset=(9dx, 7dy), fontsize=20, font=:bold, background_color=(:white, 0.85),
+                   strokecolor=:black, strokewidth=1.5, padding=3)
     end
     Legend(fig[K+1, 1], [MarkerElement(color=gcolor(g), marker=:circle, markersize=14) for g in cgroups], cgroups;
            orientation=:horizontal, nbanks=cld(length(cgroups), 6), tellwidth=false)
     if has_audio
         for (t, c) in enumerate(order_)
-            Label(fig[t, 2], "type $t\n" * join((g == "all" ? @sprintf("%.0f%%", share(c, g)) :
-                                                 @sprintf("%s %.0f%%", g, share(c, g)) for g in G), "\n");
-                  fontsize=14, font=:bold, tellheight=false, halign=:right, justification=:right)
+            txt = "type $t\n" * join((g == "all" ? @sprintf("%.0f%%", share(c, g)) : @sprintf("%s %.0f%%", g, share(c, g)) for g in G), "\n")
+            isfinite(paircos[t]) && (txt *= @sprintf("\npair cos %+.2f", paircos[t]))
+            Label(fig[t, 2], txt; fontsize=14, font=:bold, tellheight=false, halign=:right, justification=:right)
             for (gi, g) in enumerate(G)
                 i = ex_idx[t, gi]
-                i > 0 || continue
-                rec = recof[recording_key(R[i])]
-                a = carto_audio(rec)
-                axs = Axis(fig[t, gi+2]; width=tw, height=150, titlesize=13,
-                           title=t == 1 ? (g == "all" ? "examples" : g) : "",
-                           titlecolor=g == "all" ? :black : gcolor(g))
-                hidedecorations!(axs)
-                axs.spinewidth = 3
-                axs.leftspinecolor = axs.rightspinecolor = axs.topspinecolor = axs.bottomspinecolor = g == "all" ? :black : gcolor(g)
-                a === nothing && continue
-                x, fs, fl = a
-                t0 = onset(R[i]) - (what == "syllables" ? 0.005 : 0.03)
-                Zs = carto_spec(x, fs, fl, t0, T)
-                _, freqs = band_bins(fs, csp)
-                heatmap!(axs, range(0, T; length=size(Zs, 2)), freqs ./ 1000, permutedims(Zs); colormap=:grays,
-                         colorrange=(0, o[:db_max]))
-                ylims!(axs, 30, min(110, fs / 2000))
+                if i == 0                                    # never borrow a call of another type
+                    Label(fig[t, gi+2], "no $(what == "bouts" ? "bout" : "syllable") of this type\nin $g"; fontsize=14, color=:gray40,
+                          width=tw, height=150)
+                    continue
+                end
+                spec_tile!(fig[t, gi+2], R[i], T, what; color=g == "all" ? :black : gcolor(g),
+                                    title=t == 1 ? (g == "all" ? "examples" : g) : "", width=tw, height=150)
             end
         end
-        Label(fig[K+1, 3:length(G)+2], @sprintf("each tile: %.0f ms, 30–110 kHz", 1000T); fontsize=13,
-              tellwidth=false, color=:gray30)
+        Label(fig[K+1, 3:ncol], @sprintf("each tile: %.0f ms, 30–110 kHz", 1000T) *
+              (vec_mode ? "\npair cos: how well the pair's difference follows the vector" : ""); fontsize=13, tellwidth=false, color=:gray30)
+    end
+    if vec_mode
+        # (b) the walk: real calls nearest equally spaced points along the vector
+        if has_audio
+            Label(fig[K+2, 1:ncol], "(b) walking along the $(cgroups[1]) → $(cgroups[2]) vector: the real $(what == "bouts" ? "bout" : "syllable") " *
+                  "nearest each step a–$( 'a' + NW - 1) (5th to 95th percentile of x); frame = its batch";
+                  fontsize=16, font=:bold, tellwidth=false)
+            gw = fig[K+3, 1:ncol] = GridLayout()
+            for (k, i) in enumerate(walk)
+                spec_tile!(gw[1, k], R[i], T, what; color=gcolor(grp[i]), height=what == "syllables" ? 150 : 130,
+                           title=@sprintf("%c   x = %+.1f", 'a' + k - 1, steps[k]))
+            end
+        end
+        # (c) what the vector is made of
+        top = sortperm(abs.(v); rev=true)[1:min(12, length(F))]
+        top = reverse(top)
+        axc = Axis(fig[K+4, 1]; title="(c) the attribute vector, feature by feature", height=420,
+                   xlabel="$(cgroups[2]) − $(cgroups[1]) (robust SD)", yticks=(1:length(top), string.(F[top])))
+        barplot!(axc, 1:length(top), v[top]; direction=:x,
+                 color=[x >= 0 ? gcolor(cgroups[2]) : gcolor(cgroups[1]) for x in v[top]])
+        vlines!(axc, [0.0]; color=:black)
+        # (d) vector score: does every animal move the same way? (leave-one-out group vector)
+        uA = [u for u in units if u[1] == cgroups[1]]; uB = [u for u in units if u[1] == cgroups[2]]
+        pairs_ = paired ? [(a, b) for a in uA for b in uB if a[2] == b[2]] : [(a, b) for a in uA for b in uB]
+        loo(a, b) = gcen(cgroups[2]; skip=(b,)) .- gcen(cgroups[1]; skip=(a,))
+        between = [cosine(ucen[b] .- ucen[a], loo(a, b)) for (a, b) in pairs_]
+        # the order of two animals of one batch is arbitrary, so each pair counts in both directions
+        within = [sg * cosine(ucen[q] .- ucen[p], v) for us in (uA, uB) for (k, p) in enumerate(us) for q in us[k+1:end] for sg in (1, -1)]
+        filter!(isfinite, between); filter!(isfinite, within)
+        axd = Axis(fig[K+4, 2:ncol]; height=420, xlabel="cosine with the attribute vector", ylabel="count",
+                   title="(d) vector score: do all animals shift the same way?",
+                   subtitle=(paired ? "each animal's own $(cgroups[1]) → $(cgroups[2]) shift" :
+                                      "every $(cgroups[1]) × $(cgroups[2]) pair of animals") * " vs two animals of one batch",
+                   subtitlesize=14)
+        bins = range(-1, 1; length=21)
+        isempty(within) || hist!(axd, within; bins, color=(:gray60, 0.7), label="two animals of one batch: $(length(within) ÷ 2) pairs, both directions")
+        isempty(between) || hist!(axd, between; bins, color=(gcolor(cgroups[2]), 0.75),
+                                  label=@sprintf("%s: %d, median %+.2f", paired ? "animals (own shift)" : "across-batch pairs", length(between), median(between)))
+        xlims!(axd, -1.05, 1.05)
+        # headroom, so the legend and the note never sit on a bar
+        top_n = maximum((count(x -> lo <= x < lo + step(bins), w) for w in (within, between) for lo in bins); init=1)
+        ylims!(axd, 0, 1.4top_n)
+        axislegend(axd; position=:lt)
+        text!(axd, 0.99, 0.97; space=:relative, align=(:right, :top), fontsize=13, color=:gray25,
+              text="+1: shifts exactly along the vector\n0: unrelated   −1: opposite\n(group vector: leave-one-out)")
     end
     resize_to_layout!(fig)
     save(joinpath(outdir, file), fig)

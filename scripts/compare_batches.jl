@@ -20,7 +20,7 @@
 #   technical_batch  (optional) day or equipment batch, independent of group
 #   channel   (optional) mic channel of that recording
 #
-# The unit of comparison is the animal, not the syllable (see src/batches.jl and README):
+# The unit of comparison is the animal, not the syllable (see src/batches.jl and docs/reference.md):
 # animal medians within bout-length bands → B − A → permutation p → Benjamini–Hochberg q.
 # Writes syllables.csv, bouts.csv, files.csv (+ batch, unit), batch_compare.csv, batch_units.csv,
 # batch_multivariate.csv, batch_map.csv, batch_map_features.csv (all features at once),
