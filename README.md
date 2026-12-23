@@ -452,18 +452,44 @@ Command line: `julia --project=. scripts/plot_bouts.jl bouts_out [plots_dir] --f
 
 ### Cartography plots (`cartography_syllables.png`, `cartography_bouts.png`)
 
-What the figure shows:
-- **The map:** each syllable (or bout) is a point in a 2-D map of all its compared features. Features are robust z-scores; bouts are scored within their length band, as in the comparison. The map is a PCA.
-- **Arrows:** they name the features that shape the two axes.
-- **Diamonds:** the centre of each batch, or of each recording when there are no batches.
-- **Types:** k-means splits the map into 5 types, marked with × and a number.
-- **Example spectrograms:** for each type and each batch, the panel on the right shows the *real* call nearest the type's centre (ringed on the map).
-- **Row labels:** the % of each batch's calls that belong to that type. A difference between batches shows up as types whose shares differ.
+After Latent Space Cartography (Liu, Jun, Li & Heer 2019; uwdata/latent-space-cartography).
 
-The figure is descriptive: calls from one animal are not independent. The animal-level test is the joint test in `batch_multivariate.csv` from `compare_batches`.
+**The space.** Each syllable (bout) is a point in the space of all its compared features.
+- Features are robust z-scores (median/MAD).
+- Bouts are scored within their length band, as in the comparison.
 
-Colours follow the batch:
-- each batch has its own hue (blue, orange, …);
+**The attribute vector** is the treated centroid minus the control centroid in that space.
+- Each batch centroid is the mean of its animals' centroids, so every animal weighs the same.
+- The vector is the batch difference as a *direction*: it shows which way the calls moved, not only how far.
+
+**(a) Focus view**
+- x = position along the attribute vector, in SD.
+- y = the largest variation that the vector does not explain.
+- Diamonds mark the batch centroids, and the thick arrow is the vector.
+- **Types and representative pairs:** k-means groups the calls into 5 types (×). For each type, the real control call and the real treated call nearest its centre are ringed and joined by an arrow, and their spectrograms are on the right.
+- **Row labels:** the % of each batch's calls in that type, and `pair cos`, the cosine between the pair's difference and the vector.
+
+**(b) Walk along the vector**
+- The real call nearest each of 7 equally spaced steps, from the 5th to the 95th percentile of x.
+- This is LSC's interpolation, with real calls instead of reconstructions.
+- It shows what "more control-like" vs "more treated-like" calls look like.
+- The frame colour is the batch of the call.
+
+**(c) The vector, feature by feature:** the treated − control shift in robust SD. It shows which features move the calls, and in which direction.
+
+**(d) Vector score** (LSC's pair alignment). It asks whether every animal moves the same way.
+- **What is compared:** the cosine between each animal's own control → treated shift and the group vector.
+  - Paired designs use each animal's own shift; unpaired designs use every control × treated pair of animals.
+  - The animal's own data is left out of the group vector, so the cosine can't be high by construction.
+- **Baseline:** differences between two animals *of the same batch*, i.e. with no treatment.
+- **How to read it:** shifts piled near +1, away from the grey baseline, mean a consistent direction. Spread around 0 means the average hides animals going different ways.
+
+**Caveats**
+- The figure is descriptive: calls of one animal are not independent. The animal-level test is the joint test in `batch_multivariate.csv`.
+- Without two batches, the map falls back to PCA with loading arrows, and only (a) is drawn.
+
+**Colours** follow the batch:
+- each batch has its own hue;
 - its recordings are shades of that hue;
 - recording names appear only in the legend.
 
