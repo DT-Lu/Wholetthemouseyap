@@ -18,13 +18,21 @@
 #                       ISI threshold, purple = annotated in X_bouts.jld); bout edges as lines.
 #                       Each page = `--rows` rows of `--row-s` seconds. The page title says
 #                       where the syllables and bouts came from (annotated / detected).
-#   syllable_features.png  each syllable feature of compare.csv, one box per recording
+#   syllable_features.png  each syllable feature of compare.csv (and *_adj when the pipeline ran
+#                       with --adjust-quality), one box per recording
 #                       (median, quartiles; dots = syllables, up to 400 per recording).
 #   syllable_scatter.png   duration × mean frequency and mean frequency × level, one dot per
 #                       syllable, colour = recording.
 #   bout_length.png     each bout feature against the bout's syllable count (log axis), with the
 #                       length bands that compare_files compares within (dashed) and each
-#                       recording's band medians; last panel = bouts per band and recording.
+#                       recording's band medians (0/1 features *_is_wave / *_is_zigzag: the % of
+#                       tested bouts per band, as compared); last panel = % of each recording's
+#                       bouts per band (number above a bar = bouts).
+#   bout_size.png       bout syllable count and duration per recording (compared over all bouts).
+#   recording_summary.png  files.csv per recording: syllable and bout rates and counts, the
+#                       recording's median frequency and the spread around it (frequency, level),
+#                       the share of bouts with a wave / a zigzag, and the bout-length mix (% of
+#                       the recording's bouts in each length band: bouts_pct_*).
 #   band_deviation.png  per length band and recording: the median each syllable's deviation is
 #                       measured from (left, with the recording median dashed) and the
 #                       syllables' |deviation| from it (right), frequency and intensity.
@@ -198,9 +206,11 @@ function plot_distributions(file, groups, columns, title; ncol=5, max_dots=400, 
 end
 
 if !isempty(syls)
-    sylcols = [c for c in (USVPipeline.COMPARE_SYLLABLE_FEATURES..., :f_abs_dev_band_pct, :level_abs_dev_band_db)
+    # the compared features, plus the quality-adjusted ones when the pipeline wrote them (--adjust-quality)
+    sylcols = [c for c in (USVPipeline.COMPARE_SYLLABLE_FEATURES..., :f_abs_dev_band_pct, :level_abs_dev_band_db,
+                           USVPipeline.ADJUSTED_QUALITY...)
                if hasproperty(first(syls), c)]
-    unit_of(c) = (s = string(c); endswith(s, "_per_s") ? "kHz/s" : endswith(s, "_khz") ? "kHz" :
+    unit_of(c) = (s = replace(string(c), r"_adj$" => ""); endswith(s, "_per_s") ? "kHz/s" : endswith(s, "_khz") ? "kHz" :
                   endswith(s, "_ms") ? "ms" : endswith(s, "_db") ? "dB" : endswith(s, "_pct") ? "%" : "")
     sylunits = Dict(c => unit_of(c) for c in sylcols)
     plot_distributions("syllable_features.png", recsyls, sylcols,
@@ -237,17 +247,36 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
     nrow = cld(length(bcols) + 1, ncol)
     local fig = Figure(size=(1500, 280nrow + 70))
     Label(fig[0, 1:ncol], "Bout features against bout length — dashed = length bands compared in " *
-          "compare.csv, line = band median per recording"; fontsize=16, tellwidth=false)
+          "compare.csv, line = band median per recording (0/1 features: % per band, small number = tested bouts)";
+          fontsize=16, tellwidth=false)
     lens = [[col(b, :n_syllables) for b in B] for B in recbouts]
     xt = [e for e in edges if e <= max(2, maximum(vcat(0, filter(isfinite, reduce(vcat, lens; init=Float64[])))))]
     for (i, c) in enumerate(bcols)
         ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13, xscale=log2,
                   xticks=(Float64.(xt), string.(xt)), xlabel=i > length(bcols) - ncol ? "syllables in bout" : "")
         vlines!(ax, Float64[e for e in edges[2:end]]; color=:gray70, linestyle=:dash)
+        prop = c in USVPipeline.PROPORTION_FEATURES
+        prop && (ax.title = "$c: % of tested bouts"; ax.ylabel = "%"; ylims!(ax, -3, 103))
         for (ri, B) in enumerate(recbouts)
             n, v = lens[ri], [col(b, c) for b in B]
             k = isfinite.(n) .& isfinite.(v) .& (n .>= 1)
             any(k) || continue
+            if prop
+                # 0/1 per bout: a band median could only be 0 or 1. Plot each band's % (what
+                # the comparison compares), with the number of tested bouts.
+                bk = length_bin.(n[k], Ref(edges))
+                xs, ys = Float64[], Float64[]
+                for band in sort(unique(bk))
+                    band == 0 && continue
+                    lo = Float64(edges[band]); hi = band == length(edges) ? 2lo : Float64(edges[band+1])
+                    vb = v[k][bk .== band]
+                    push!(xs, sqrt(lo * hi)); push!(ys, 100mean(vb))
+                    text!(ax, sqrt(lo * hi), 100mean(vb); text=string(length(vb)), fontsize=8,
+                          color=reccolor(ri), offset=(3, 3))
+                end
+                scatterlines!(ax, xs, ys; color=reccolor(ri), markersize=8, linewidth=2)
+                continue
+            end
             jit = n[k] .* 2 .^ (0.15 .* (((1:count(k)) .* 0.618034) .% 1 .- 0.5))
             scatter!(ax, jit, v[k]; color=(reccolor(ri), 0.5), markersize=6)
             bk = length_bin.(n[k], Ref(edges))
@@ -259,18 +288,77 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
         end
     end
     # last panel: how many bouts each recording has per band (the comparison's n)
-    axn = Axis(fig[cld(length(bcols) + 1, ncol), mod1(length(bcols) + 1, ncol)]; title="bouts per length band",
-              xticks=(1:length(edges), [length_bin_label(k, edges) for k in 1:length(edges)]),
-              xlabel="syllables in bout", ylabel="bouts")
+    # as % of each recording's bouts (raw counts grow with recording length); number = bouts
+    axn = Axis(fig[cld(length(bcols) + 1, ncol), mod1(length(bcols) + 1, ncol)]; title="bouts per length band (% of the recording's bouts)",
+              titlesize=12, xticks=(1:length(edges), [length_bin_label(k, edges) for k in 1:length(edges)]),
+              xlabel="syllables in bout", ylabel="% of bouts")
     w = 0.8 / length(recs)
     for (ri, n) in enumerate(lens)
-        cnt = [count(==(k), length_bin.(filter(isfinite, n), Ref(edges))) for k in 1:length(edges)]
-        barplot!(axn, (1:length(edges)) .+ (ri - (length(recs) + 1) / 2) * w, cnt; width=w,
-                 color=reccolor(ri), label=labels[ri])
+        nf = filter(isfinite, n)
+        cnt = [count(==(k), length_bin.(nf, Ref(edges))) for k in 1:length(edges)]
+        pct = isempty(nf) ? zeros(length(edges)) : 100 .* cnt ./ length(nf)
+        xs = (1:length(edges)) .+ (ri - (length(recs) + 1) / 2) * w
+        barplot!(axn, xs, pct; width=w, color=reccolor(ri), label="$(labels[ri]) (n=$(length(nf)))")
+        text!(axn, xs[cnt .> 0], pct[cnt .> 0]; text=string.(cnt[cnt .> 0]), fontsize=8, align=(:center, :bottom))
     end
     axislegend(axn; position=:rt, framevisible=false)
     save(joinpath(outdir, "bout_length.png"), fig)
     @info "wrote bout_length.png"
+end
+
+# ── bout size: compared over all bouts (not within length bands), so drawn as distributions ──
+if !isempty(bouts)
+    plot_distributions("bout_size.png", recbouts, [c for c in USVPipeline.LENGTH_FEATURES if hasproperty(first(bouts), c)],
+                       "Bout size per recording — compared over all bouts (not within length bands); " *
+                       "box = median and quartiles, dots = bouts"; ncol=2,
+                       units=Dict(:n_syllables => "syllables", :duration_s => "s"))
+end
+
+# ── recording-level values (files.csv): one bar per recording ─────────
+let RC = ((:syllables_per_min, "syllables / min"), (:bouts_per_min, "bouts / min"), (:n_syllables, "syllables"),
+          (:n_bouts, "bouts"), (:f_rec_median_khz, "kHz"), (:f_dev_mad_khz, "kHz"), (:level_dev_mad_db, "dB"),
+          (:f_wave_bouts_pct, "% of tested bouts"), (:f_zigzag_bouts_pct, "% of tested bouts"),
+          (:level_wave_bouts_pct, "% of tested bouts"), (:level_zigzag_bouts_pct, "% of tested bouts"))
+    cols = [(c, u) for (c, u) in RC if any(r -> isfinite(col(r, c)), recs)]
+    if !isempty(cols)
+        ncol = 4
+        shares = [c for c in USVPipeline.BOUT_SHARE_FEATURES if any(r -> col(r, c) > 0, recs)]
+        npanel = length(cols) + !isempty(shares)
+        rot = (length(recs) > 3 || any(l -> length(l) > 8, labels)) ? π / 4 : 0.0
+        local fig = Figure(size=(max(1200, ncol * (120 + 40length(recs))), 290cld(npanel, ncol) + 100))
+        Label(fig[0, 1:min(ncol, npanel)], "Recording-level values (files.csv) — one bar per recording; rates and medians over the " *
+              "whole recording.\nWave shares are pooled over bout lengths (compare them within length bands: bout_length.png); " *
+              "the bout-length mix is the % of the recording's bouts per band."; fontsize=15, tellwidth=false)
+        for (i, (c, u)) in enumerate(cols)
+            ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13, ylabel=u,
+                      xticks=(1:length(recs), labels), xticklabelrotation=rot)
+            v = [col(r, c) for r in recs]
+            k = findall(isfinite, v)
+            barplot!(ax, k, v[k]; color=[reccolor(ri) for ri in k])
+            text!(ax, k, v[k]; text=[abs(x) >= 100 ? @sprintf("%.0f", x) : @sprintf("%.3g", x) for x in v[k]],
+                  align=(:center, :bottom), fontsize=10, offset=(0, 2))
+            lo, hi = min(0.0, minimum(v[k])), max(0.0, maximum(v[k]))
+            hi - lo > 0 ? ylims!(ax, 1.1lo, 1.15hi) : ylims!(ax, 0, 1)      # all zero: a plain 0–1 axis
+            xlims!(ax, 0.4, length(recs) + 0.6)
+        end
+        if !isempty(shares)
+            # grouped bars: one group per bout-length band, one bar per recording
+            ax = Axis(fig[cld(npanel, ncol), mod1(npanel, ncol):ncol]; title="bout-length mix (% of the recording's bouts)",
+                      titlesize=13, ylabel="% of bouts", xlabel="syllables in bout",
+                      xticks=(1:length(shares), [replace(replace(string(c), "bouts_pct_" => ""), "_" => "–", "plus" => "+") for c in shares]))
+            w = 0.8 / length(recs)
+            for (ri, r) in enumerate(recs)
+                v = [col(r, c) for c in shares]
+                ok = isfinite.(v)
+                barplot!(ax, findall(ok) .+ (ri - (length(recs) + 1) / 2) * w, v[ok]; width=w, color=reccolor(ri),
+                         label=labels[ri])
+            end
+            ylims!(ax, 0, nothing)
+            axislegend(ax; position=:rt, framevisible=false, labelsize=10)
+        end
+        save(joinpath(outdir, "recording_summary.png"), fig)
+        @info "wrote recording_summary.png"
+    end
 end
 
 # ── deviation from the bout-length band median (syllables.csv *_band_* columns) ──

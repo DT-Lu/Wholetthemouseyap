@@ -97,3 +97,14 @@ end
     @test syllable_params((c0_khz=70.0,)).envelope == USVPipeline.DEFAULT_ENVELOPE
     @test syllable_envelope(x, fs, 0.0, 1e-5) == USVPipeline.DEFAULT_ENVELOPE    # unreadable → default
 end
+
+@testset "bout-length mix as % of each recording's bouts" begin
+    bts = [(file_index=1, n_syllables=n) for n in (2, 5, 6, 20)]
+    s = USVPipeline._bout_shares(bts, 1)
+    @test s.bouts_pct_1_3 ≈ 25
+    @test s.bouts_pct_4_7 ≈ 50
+    @test s.bouts_pct_16_31 ≈ 25
+    @test sum(values(s)) ≈ 100
+    @test all(isnan, values(USVPipeline._bout_shares(bts, 2)))     # no bouts: undefined, not 0 %
+    @test all(f -> f in USVPipeline.BATCH_RECORDING_FEATURES, BOUT_SHARE_FEATURES)
+end

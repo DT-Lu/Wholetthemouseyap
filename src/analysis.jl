@@ -193,7 +193,8 @@ function file_table(results::Vector{FileResult}, syl, bts; threshold_s::Real=NaN
                      bouts_per_min=60nb / m.recording_s,
                      bout_threshold_s=m.bout_source == "isi" ? Float64(threshold_s) : NaN,
                      wave_alpha=Float64(wave_alpha), wave_band_min_hz=get(m, :wave_band_min_hz, NaN),
-                     wave_band_max_hz=get(m, :wave_band_max_hz, NaN)), fr, lr, _wave_share(bts, fi)))
+                     wave_band_max_hz=get(m, :wave_band_max_hz, NaN)), fr, lr, _wave_share(bts, fi),
+                     _bout_shares(bts, fi)))
     end
     return rows
 end
@@ -248,6 +249,23 @@ const LENGTH_FEATURES = (:n_syllables, :duration_s)
 
 """Index of the half-open band `[edges[k], edges[k+1])` holding `x` (last band open), 0 below the first."""
 length_bin(x::Real, edges) = isfinite(x) && x >= first(edges) ? findlast(<=(x), collect(edges)) : 0
+
+"""
+Share of a recording's bouts in each bout-length band (`BOUT_LENGTH_BINS`, by syllable count),
+as % of all its bouts: `bouts_pct_1_3`, `bouts_pct_4_7`, …, `bouts_pct_64plus`. Raw bout counts
+grow with recording length and calling rate; the shares show whether the *mix* of short and
+long bouts differs. They sum to 100 per recording, so they are not independent of each other.
+"""
+const BOUT_SHARE_FEATURES = Tuple(Symbol("bouts_pct_", k == length(BOUT_LENGTH_BINS) ? "$(BOUT_LENGTH_BINS[k])plus" :
+                                         "$(BOUT_LENGTH_BINS[k])_$(BOUT_LENGTH_BINS[k+1] - 1)")
+                                  for k in eachindex(BOUT_LENGTH_BINS))
+
+function _bout_shares(bts, fi)
+    n = [Float64(b.n_syllables) for b in bts if b.file_index == fi]
+    k = length_bin.(n, Ref(BOUT_LENGTH_BINS))
+    return NamedTuple{BOUT_SHARE_FEATURES}(Tuple(isempty(n) ? NaN : 100 * count(==(j), k) / length(n)
+                                                 for j in eachindex(BOUT_LENGTH_BINS)))
+end
 
 """Label of band `k`: `4–7` for integer syllable counts, `[0.5, 1)` otherwise, `64+` for the last."""
 function length_bin_label(k::Int, edges; integer::Bool=true)
@@ -496,6 +514,17 @@ function compare_files(file_a::AbstractString, file_b::AbstractString; channel::
                            ("level_dev_mad_db", lrec(ra).level_dev_mad_db, lrec(rb).level_dev_mad_db))
         push!(table, (level="recording", feature=name, matched="", median_a=Float64(fa), median_b=Float64(fb),
                       diff=Float64(fb - fa), ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1,
+                      bouts_a=nb(ra), bouts_b=nb(rb)))
+    end
+    # mix of bout lengths: % of each recording's bouts per length band (bands empty in both skipped)
+    share(r) = (n = [Float64(b.n_syllables) for b in bts if b.mouse_id == r.meta.mouse_id];
+                k = length_bin.(n, Ref(BOUT_LENGTH_BINS));
+                [isempty(n) ? NaN : 100 * count(==(j), k) / length(n) for j in eachindex(BOUT_LENGTH_BINS)])
+    sa, sb = share(ra), share(rb)
+    for (j, name) in enumerate(BOUT_SHARE_FEATURES)
+        (sa[j] > 0 || sb[j] > 0) || continue
+        push!(table, (level="recording", feature=String(name), matched="", median_a=sa[j], median_b=sb[j],
+                      diff=sb[j] - sa[j], ci_lo=NaN, ci_hi=NaN, cliffs_delta=NaN, n_a=1, n_b=1,
                       bouts_a=nb(ra), bouts_b=nb(rb)))
     end
     if length_bins !== nothing

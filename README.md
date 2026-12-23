@@ -608,6 +608,18 @@ they are NaN in short bouts. That is one reason comparisons are length-matched.
 | `bouts_a`, `bouts_b` | bouts those values come from: the honest sample size for matched rows |
 | `matched` | `n_syllables bands` = compared within bouts of similar length (see "Comparing two recordings"); empty = all values |
 
+**Bout-length mix** (`bouts_pct_1_3`, `bouts_pct_4_7`, …, `bouts_pct_64plus`, in `files.csv`
+and compared as recording-level rows): the % of a recording's bouts in each length band
+(by syllable count). Raw bout counts grow with recording length and calling rate. The shares
+ask whether the animal produces relatively more short or more long bouts, which is what
+changes when bouts get chunked differently.
+- In `compare_batches` they are compared per animal like `syllables_per_min`.
+- Bands with no bout in any recording are skipped.
+- The shares sum to 100, so they move together: a gain in one band is a loss elsewhere.
+  Read them as one distribution, not as independent findings.
+- For the same reason they are left out of the joint "all" profile, where bout length is
+  already represented by `n_syllables` and `duration_s`.
+
 ## Frequency and intensity: what each column answers
 
 Two per-syllable values are analysed the same way:
