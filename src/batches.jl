@@ -13,7 +13,7 @@
 #   4. CI of the difference and of Hedges' g: bootstrap of animals within each batch
 #   5. q: Benjamini–Hochberg false discovery rate over all features; significant = q ≤ fdr
 
-const BATCH_RECORDING_FEATURES = (:syllables_per_min, :bouts_per_min)
+const BATCH_RECORDING_FEATURES = (:syllables_per_min, :bouts_per_min, BOUT_SHARE_FEATURES...)
 
 """
     read_batch_manifest(path) -> (files_a, files_b, label_a, label_b)
@@ -392,6 +392,8 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
     syl_band(r) = r.bout == 0 || !haskey(boutlen, (r.file_index, r.bout)) ? 0 : bandof(boutlen[(r.file_index, r.bout)])
     rec_rows = file_table(results, syl, bts; threshold_s=info.threshold_s, wave_alpha=pp.wave_alpha)
     for f in recording_features
+        # a bout-length band that holds no bout in any recording has nothing to compare
+        f in BOUT_SHARE_FEATURES && all(r -> !(getproperty(r, f) > 0), rec_rows) && continue
         add("recording", f, rec_rows, r -> 1; matched=false)
     end
     for f in features
@@ -404,7 +406,10 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
     q = bh_qvalues([r.p for r in table])
     table = [merge(r, (q=q[i], significant=isfinite(q[i]) && q[i] <= fdr)) for (i, r) in enumerate(table)]
     # all features at once: joint test + latent map (cartography.jl); not part of the FDR family
-    sets = (("all", nothing), ("sequence pattern", RHYTHM_FEATURES))
+    # "all" leaves out the bout-length shares: they sum to 100 (compositional) and bout length
+    # is already in the profile through n_syllables / duration_s
+    all_feats = Tuple(unique(Symbol(u.feature) for u in units if !(Symbol(u.feature) in BOUT_SHARE_FEATURES)))
+    sets = (("all", all_feats), ("sequence pattern", RHYTHM_FEATURES))
     carto = [batch_cartography(units; label_a, label_b, paired, features=fs, name=nm, n_perm,
                                rng=Xoshiro(hash((seed, nm))), infer=identified) for (nm, fs) in sets]
     bout_sets = ([f for f in bout_features if !(f in LENGTH_FEATURES)], collect(RHYTHM_FEATURES))

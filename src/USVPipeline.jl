@@ -37,7 +37,7 @@ export load_audio, load_wavesurfer, wavesurfer_nchannels, wavesurfer_header, Spe
        file_table, freq_deviation, level_deviation,
        BOUT_LENGTH_BINS, LENGTH_FEATURES, length_bin, length_bin_label, length_matched_difference, band_deviation,
        read_batch_manifest, compare_batches, batch_difference, significant_changes, bh_qvalues, BATCH_RECORDING_FEATURES,
-       RHYTHM_FEATURES, batch_profiles, multivariate_difference, latent_map, bout_map, batch_cartography,
+       RHYTHM_FEATURES, BOUT_SHARE_FEATURES, batch_profiles, multivariate_difference, latent_map, bout_map, batch_cartography,
        scan_recordings, build_manifest, write_manifest,
        syllable_params, syllable_envelope, mix_params, synth_syllable, bout_params, mix_bout_params, synth_bout,
        assemble_tables, adjust_quality, batch_center, compare_groups, bout_samples,
