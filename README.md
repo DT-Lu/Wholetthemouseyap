@@ -450,6 +450,23 @@ limit output; `--max-pages=0` (the default) writes all pages.
 
 Command line: `julia --project=. scripts/plot_bouts.jl bouts_out [plots_dir] --files=m01 --t0=10 --t1=40 --row-s=4 --rows=5 --max-pages=3`
 
+### Cartography plots (`cartography_syllables.png`, `cartography_bouts.png`)
+
+What the figure shows:
+- **The map:** each syllable (or bout) is a point in a 2-D map of all its compared features. Features are robust z-scores; bouts are scored within their length band, as in the comparison. The map is a PCA.
+- **Arrows:** they name the features that shape the two axes.
+- **Diamonds:** the centre of each batch, or of each recording when there are no batches.
+- **Types:** k-means splits the map into 5 types, marked with × and a number.
+- **Example spectrograms:** for each type and each batch, the panel on the right shows the *real* call nearest the type's centre (ringed on the map).
+- **Row labels:** the % of each batch's calls that belong to that type. A difference between batches shows up as types whose shares differ.
+
+The figure is descriptive: calls from one animal are not independent. The animal-level test is the joint test in `batch_multivariate.csv` from `compare_batches`.
+
+Colours follow the batch:
+- each batch has its own hue (blue, orange, …);
+- its recordings are shades of that hue;
+- recording names appear only in the legend.
+
 ## Running
 
 ```bash

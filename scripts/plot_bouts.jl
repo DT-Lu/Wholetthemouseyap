@@ -63,6 +63,10 @@
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, CSV, CairoMakie, Statistics, Printf, Random
+# larger text everywhere: these figures are read on screen and in slides
+set_theme!(Theme(fontsize=17, Axis=(titlesize=16, titlefont=:bold, xlabelsize=16, ylabelsize=16,
+                                    xticklabelsize=14, yticklabelsize=14),
+                 Legend=(labelsize=15, framevisible=false)))
 
 function parse_cli(args)
     pos = String[]
@@ -167,8 +171,31 @@ has_dyn = !isempty(bouts) && hasproperty(first(bouts), :f_within_sd_khz)
 has_dyn || @warn "bouts.csv has no dynamics columns (f_within_sd_khz, …): rerun the pipeline; no dynamics plots"
 
 # ── syllable features ────────────────────────────────────────────────
-reccolor(i) = Makie.wong_colors()[mod1(i, 7)]
+# distinct colours: Wong's 7 (colour-blind safe) up to 7 recordings, tab20 beyond
+const TAB20 = Makie.to_colormap(:tab20)
+# with batches (compare_batches folders): each batch its own hue, recordings as shades of it,
+# so the batch difference shows at a glance and the legend still names each recording
+const BATCH_COL = hasproperty(first(recs), :batch) && length(unique(string(r.batch) for r in recs)) >= 2
+const BATCHES = BATCH_COL ? unique(string(r.batch) for r in recs) : String[]
+const BATCH_MAPS = (:Blues, :Oranges, :Greens, :Purples)
+function reccolor(i)
+    if BATCH_COL && length(BATCHES) <= 4
+        b = string(recs[i].batch)
+        members = findall(r -> string(r.batch) == b, recs)
+        k = findfirst(==(i), members)
+        t = length(members) == 1 ? 0.75 : 0.45 + 0.5 * (k - 1) / (length(members) - 1)
+        return cgrad(BATCH_MAPS[findfirst(==(b), BATCHES)])[t]
+    end
+    return length(recs) <= 7 ? Makie.wong_colors()[i] : TAB20[mod1(i, 20)]
+end
 labels = [stem_of(r) for r in recs]
+"""Recording names live only here: a colour legend under the panels (no names on the axes)."""
+function rec_legend!(pos)
+    Legend(pos, [PolyElement(color=reccolor(i)) for i in eachindex(recs)], labels;
+           orientation=:horizontal, nbanks=cld(length(recs), 6), tellheight=true, tellwidth=false)
+end
+"""Axis without x tick labels: recordings are told apart by colour (see the legend)."""
+noxlabels!(ax) = (ax.xticksvisible = false; ax.xticklabelsvisible = false; ax)
 recsyls = [[s for s in syls if recording_key(s) == recording_key(rec) &&
             s.offset_s > o[:t0] && s.onset_s < o[:t1]] for rec in recs]
 
@@ -179,27 +206,26 @@ values_by_rec(groups, c) = [filter(isfinite, [col(r, c) for r in g]) for g in gr
 One panel per column: box (median, quartiles, whiskers 1.5 IQR) per recording, with up to
 `max_dots` of its values as dots. `units` maps a column to its axis label.
 """
-function plot_distributions(file, groups, columns, title; ncol=5, max_dots=400, units=Dict())
+function plot_distributions(file, groups, columns, title; ncol=4, max_dots=400, units=Dict())
     cols = [c for c in columns if any(!isempty, values_by_rec(groups, c))]
     isempty(cols) && return false
     nrow = cld(length(cols), ncol)
-    fig = Figure(size=(max(1200, ncol * (90 + 45length(groups))), 260nrow + 70))
+    fig = Figure(size=(min(2600, max(1300, ncol * (110 + 45length(groups)))), 330nrow + 160))
     Label(fig[0, 1:min(ncol, length(cols))], title; fontsize=16, tellwidth=false)
     rng = Xoshiro(1)
     for (i, c) in enumerate(cols)
-        ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13,
-                  ylabel=get(units, c, ""), xticks=(1:length(groups), labels),
-                  xticklabelrotation=length(groups) > 3 ? π / 4 : 0.0)
+        ax = noxlabels!(Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), ylabel=get(units, c, "")))
         for (ri, v) in enumerate(values_by_rec(groups, c))
             isempty(v) && continue
             boxplot!(ax, fill(ri, length(v)), v; color=(reccolor(ri), 0.35), show_outliers=false,
                      width=0.6, whiskerwidth=0.4)
             d = length(v) > max_dots ? v[randperm(rng, length(v))[1:max_dots]] : v
             scatter!(ax, ri .+ 0.5 .* (rand(rng, length(d)) .- 0.5), d; color=(reccolor(ri), 0.45),
-                     markersize=4)
+                     markersize=5)
         end
         xlims!(ax, 0.4, length(groups) + 0.6)
     end
+    rec_legend!(fig[nrow+1, 1:min(ncol, length(cols))])
     save(joinpath(outdir, file), fig)
     @info "wrote $file"
     return true
@@ -222,17 +248,17 @@ if !isempty(syls)
     pairs = [(x, y) for (x, y) in ((:duration_ms, :f_mean_khz), (:f_mean_khz, :snr_db))
              if any(g -> any(s -> isfinite(col(s, x)) && isfinite(col(s, y)), g), recsyls)]
     if !isempty(pairs)
-        local fig = Figure(size=(520length(pairs) + 160, 500))
+        local fig = Figure(size=(650length(pairs) + 100, 720))
         Label(fig[0, 1:length(pairs)], "Syllables — one dot per syllable, colour = recording"; fontsize=16, tellwidth=false)
         for (pi_, (x, y)) in enumerate(pairs)
             ax = Axis(fig[1, pi_]; xlabel="$x ($(unit_of(x)))", ylabel="$y ($(unit_of(y)))")
             for (ri, g) in enumerate(recsyls)
                 xs, ys = [col(s, x) for s in g], [col(s, y) for s in g]
                 k = isfinite.(xs) .& isfinite.(ys)
-                any(k) && scatter!(ax, xs[k], ys[k]; color=(reccolor(ri), 0.5), markersize=5, label=labels[ri])
+                any(k) && scatter!(ax, xs[k], ys[k]; color=(reccolor(ri), 0.5), markersize=6)
             end
-            pi_ == length(pairs) && Legend(fig[1, length(pairs)+1], ax; framevisible=false)
         end
+        rec_legend!(fig[2, 1:length(pairs)])
         save(joinpath(outdir, "syllable_scatter.png"), fig)
         @info "wrote syllable_scatter.png"
     end
@@ -245,9 +271,10 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
              if !(c in USVPipeline.LENGTH_FEATURES) && hasproperty(first(bouts), c)]
     ncol = 4
     nrow = cld(length(bcols) + 1, ncol)
-    local fig = Figure(size=(1500, 280nrow + 70))
+    local fig = Figure(size=(1700, 320nrow + 150))
     Label(fig[0, 1:ncol], "Bout features against bout length — dashed = length bands compared in " *
-          "compare.csv, line = band median per recording (0/1 features: % per band, small number = tested bouts)";
+          "compare.csv, line = band median per recording\n0/1 features (*_is_wave, *_is_zigzag): % of tested bouts per band" *
+          (length(recs) <= 6 ? " (number = tested bouts)" : "");
           fontsize=16, tellwidth=false)
     lens = [[col(b, :n_syllables) for b in B] for B in recbouts]
     xt = [e for e in edges if e <= max(2, maximum(vcat(0, filter(isfinite, reduce(vcat, lens; init=Float64[])))))]
@@ -271,8 +298,8 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
                     lo = Float64(edges[band]); hi = band == length(edges) ? 2lo : Float64(edges[band+1])
                     vb = v[k][bk .== band]
                     push!(xs, sqrt(lo * hi)); push!(ys, 100mean(vb))
-                    text!(ax, sqrt(lo * hi), 100mean(vb); text=string(length(vb)), fontsize=8,
-                          color=reccolor(ri), offset=(3, 3))
+                    length(recs) <= 6 && text!(ax, sqrt(lo * hi), 100mean(vb); text=string(length(vb)), fontsize=11,
+                                               color=reccolor(ri), offset=(4, 4))
                 end
                 scatterlines!(ax, xs, ys; color=reccolor(ri), markersize=8, linewidth=2)
                 continue
@@ -289,8 +316,7 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
     end
     # last panel: how many bouts each recording has per band (the comparison's n)
     # as % of each recording's bouts (raw counts grow with recording length); number = bouts
-    axn = Axis(fig[cld(length(bcols) + 1, ncol), mod1(length(bcols) + 1, ncol)]; title="bouts per length band (% of the recording's bouts)",
-              titlesize=12, xticks=(1:length(edges), [length_bin_label(k, edges) for k in 1:length(edges)]),
+    axn = Axis(fig[cld(length(bcols) + 1, ncol), mod1(length(bcols) + 1, ncol)]; title="bouts per band (% of recording)", xticks=(1:length(edges), [length_bin_label(k, edges) for k in 1:length(edges)]),
               xlabel="syllables in bout", ylabel="% of bouts")
     w = 0.8 / length(recs)
     for (ri, n) in enumerate(lens)
@@ -298,10 +324,12 @@ if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
         cnt = [count(==(k), length_bin.(nf, Ref(edges))) for k in 1:length(edges)]
         pct = isempty(nf) ? zeros(length(edges)) : 100 .* cnt ./ length(nf)
         xs = (1:length(edges)) .+ (ri - (length(recs) + 1) / 2) * w
-        barplot!(axn, xs, pct; width=w, color=reccolor(ri), label="$(labels[ri]) (n=$(length(nf)))")
-        text!(axn, xs[cnt .> 0], pct[cnt .> 0]; text=string.(cnt[cnt .> 0]), fontsize=8, align=(:center, :bottom))
+        barplot!(axn, xs, pct; width=w, color=reccolor(ri))
+        # counts above the bars only while they fit
+        length(recs) <= 6 && text!(axn, xs[cnt .> 0], pct[cnt .> 0]; text=string.(cnt[cnt .> 0]), fontsize=11,
+                                   align=(:center, :bottom))
     end
-    axislegend(axn; position=:rt, framevisible=false)
+    rec_legend!(fig[nrow+1, 1:ncol])
     save(joinpath(outdir, "bout_length.png"), fig)
     @info "wrote bout_length.png"
 end
@@ -324,38 +352,35 @@ let RC = ((:syllables_per_min, "syllables / min"), (:bouts_per_min, "bouts / min
         ncol = 4
         shares = [c for c in USVPipeline.BOUT_SHARE_FEATURES if any(r -> col(r, c) > 0, recs)]
         npanel = length(cols) + !isempty(shares)
-        rot = (length(recs) > 3 || any(l -> length(l) > 8, labels)) ? π / 4 : 0.0
-        local fig = Figure(size=(max(1200, ncol * (120 + 40length(recs))), 290cld(npanel, ncol) + 100))
-        Label(fig[0, 1:min(ncol, npanel)], "Recording-level values (files.csv) — one bar per recording; rates and medians over the " *
-              "whole recording.\nWave shares are pooled over bout lengths (compare them within length bands: bout_length.png); " *
-              "the bout-length mix is the % of the recording's bouts per band."; fontsize=15, tellwidth=false)
+        local fig = Figure(size=(min(2400, max(1600, ncol * (140 + 30length(recs)))), 360cld(npanel, ncol) + 200))
+        Label(fig[0, 1:min(ncol, npanel)], "Recording-level values (files.csv) — one bar per recording\n" *
+              "wave shares pooled over bout lengths (within bands: bout_length.png); bout-length mix = % of the recording's bouts per band";
+              fontsize=18, tellwidth=false)
         for (i, (c, u)) in enumerate(cols)
-            ax = Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), titlesize=13, ylabel=u,
-                      xticks=(1:length(recs), labels), xticklabelrotation=rot)
+            ax = noxlabels!(Axis(fig[cld(i, ncol), mod1(i, ncol)]; title=string(c), ylabel=u))
             v = [col(r, c) for r in recs]
             k = findall(isfinite, v)
             barplot!(ax, k, v[k]; color=[reccolor(ri) for ri in k])
-            text!(ax, k, v[k]; text=[abs(x) >= 100 ? @sprintf("%.0f", x) : @sprintf("%.3g", x) for x in v[k]],
-                  align=(:center, :bottom), fontsize=10, offset=(0, 2))
+            length(recs) <= 10 && text!(ax, k, v[k]; text=[abs(x) >= 100 ? @sprintf("%.0f", x) : @sprintf("%.3g", x) for x in v[k]],
+                                        align=(:center, :bottom), fontsize=12, offset=(0, 2))
             lo, hi = min(0.0, minimum(v[k])), max(0.0, maximum(v[k]))
             hi - lo > 0 ? ylims!(ax, 1.1lo, 1.15hi) : ylims!(ax, 0, 1)      # all zero: a plain 0–1 axis
             xlims!(ax, 0.4, length(recs) + 0.6)
         end
         if !isempty(shares)
             # grouped bars: one group per bout-length band, one bar per recording
-            ax = Axis(fig[cld(npanel, ncol), mod1(npanel, ncol):ncol]; title="bout-length mix (% of the recording's bouts)",
-                      titlesize=13, ylabel="% of bouts", xlabel="syllables in bout",
+            ax = Axis(fig[cld(npanel, ncol), mod1(npanel, ncol):ncol]; title="bout-length mix",
+                      ylabel="% of bouts", xlabel="syllables in bout",
                       xticks=(1:length(shares), [replace(replace(string(c), "bouts_pct_" => ""), "_" => "–", "plus" => "+") for c in shares]))
             w = 0.8 / length(recs)
             for (ri, r) in enumerate(recs)
                 v = [col(r, c) for c in shares]
                 ok = isfinite.(v)
-                barplot!(ax, findall(ok) .+ (ri - (length(recs) + 1) / 2) * w, v[ok]; width=w, color=reccolor(ri),
-                         label=labels[ri])
+                barplot!(ax, findall(ok) .+ (ri - (length(recs) + 1) / 2) * w, v[ok]; width=w, color=reccolor(ri))
             end
             ylims!(ax, 0, nothing)
-            axislegend(ax; position=:rt, framevisible=false, labelsize=10)
         end
+        rec_legend!(fig[cld(npanel, ncol)+1, 1:min(ncol, npanel)])
         save(joinpath(outdir, "recording_summary.png"), fig)
         @info "wrote recording_summary.png"
     end
@@ -369,7 +394,7 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
     used = sort(unique(filter(>(0), [sband(s) for g in recsyls for s in g
                                      if isfinite(col(s, :f_band_median_khz)) || isfinite(col(s, :level_band_median_db))])))
     if !isempty(used)
-        local fig = Figure(size=(max(1200, 260 * length(used) + 500), 760))
+        local fig = Figure(size=(max(1400, 280 * length(used) + 600), 900))
         Label(fig[0, 1:2], "Syllables against the median of their bout-length band — left: the band " *
               "medians (the references); right: each syllable's distance from it"; fontsize=16, tellwidth=false)
         xt = (1:length(used), [length_bin_label(k, edges) for k in used])
@@ -385,8 +410,7 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
                 refs = [(xi, first(filter(isfinite, [col(s, ref) for s in g if sband(s) == k]))) for (xi, k) in enumerate(used)
                         if any(s -> sband(s) == k && isfinite(col(s, ref)), g)]
                 if !isempty(refs)
-                    scatterlines!(axr, first.(refs) .+ x0 * w, last.(refs); color=reccolor(ri), markersize=10,
-                                  label=labels[ri])
+                    scatterlines!(axr, first.(refs) .+ x0 * w, last.(refs); color=reccolor(ri), markersize=10)
                 end
                 m = col(recs[ri], rc)
                 isfinite(m) && hlines!(axr, [m]; color=(reccolor(ri), 0.6), linestyle=:dash)
@@ -397,10 +421,8 @@ if !isempty(syls) && hasproperty(first(syls), :f_band_median_khz) && !isempty(bo
                 end
                 isempty(ys) || boxplot!(axd, xs, ys; width=w * 0.9, color=(reccolor(ri), 0.5), show_outliers=false)
             end
-            if row == 1 && any(g -> any(s -> sband(s) in used && isfinite(col(s, ref)), g), recsyls)
-                axislegend(axr; position=:lt, framevisible=false)
-            end
         end
+        rec_legend!(fig[3, 1:2])
         save(joinpath(outdir, "band_deviation.png"), fig)
         @info "wrote band_deviation.png"
     end
@@ -432,15 +454,16 @@ if has_dyn
               (p, u) -> ("$(p)_wave_p", "wave p"),
               (p, u) -> ("$(p)_wave_hz", "wave rate (sig.)"))
     labels = [stem_of(r) for r in recs]
-    local fig = Figure(size=(max(1350, 5 * 70 * length(recs) + 300), 720))
-    Label(fig[0, 1:5], "Bout dynamics — one dot per bout, bar = median; empty = too few syllables (NaN)";
-          fontsize=16, tellwidth=false)
+    local fig = Figure(size=(min(2600, max(1900, 5 * 40 * length(recs) + 400)), 950))
+    Label(fig[0, 1:5], "Bout dynamics — one dot per bout (colour = recording), bar = median; " *
+          "ring on wave panels: red = sine wave, purple = zigzag (p ≤ $(o[:wave_alpha]))" *
+          (length(recs) <= 8 ? ";\nnumbers above the wave p columns: % of tested bouts with a wave (red) / a zigzag (purple)" : "");
+          fontsize=17, tellwidth=false)
     for (row, (p, u, U, _, _, what)) in enumerate(DYN), (c, pan) in enumerate(panels)
         name, title = pan(p, u)
         unit = endswith(name, "_corr") || endswith(name, "_p") ? "" : endswith(name, "_per_s") ? " ($U/s)" :
                endswith(name, "_hz") ? " (cycles/s)" : " ($U)"
-        ax = Axis(fig[row, c]; title="$what: $title$unit", xticks=(1:length(recs), labels),
-                  xticklabelrotation=length(recs) > 3 ? π / 4 : 0.0)
+        ax = noxlabels!(Axis(fig[row, c]; title="$what: $title$unit", titlesize=15))
         nnan = 0
         for (ri, B) in enumerate(recbouts)
             v = [col(b, Symbol(name)) for b in B]
@@ -453,8 +476,9 @@ if has_dyn
             kind = endswith(name, "_p") || endswith(name, "_hz") ?
                    [zigzag_flag(b, p) == 1 ? :zigzag : wave_flag(b, p) == 1 ? :sine : :none for b in B[fin]] :
                    fill(:none, length(ok))
-            scatter!(ax, ri .+ jit, ok; color=[k === :zigzag ? (:purple, 0.9) : k === :sine ? (:firebrick, 0.9) :
-                                               (:steelblue, 0.7) for k in kind], markersize=7)
+            scatter!(ax, ri .+ jit, ok; color=(reccolor(ri), 0.8), markersize=9,
+                     strokecolor=[k === :zigzag ? :purple : k === :sine ? :firebrick : :transparent for k in kind],
+                     strokewidth=[k === :none ? 0.0 : 2.5 for k in kind])
             linesegments!(ax, [Point2f(ri - 0.3, median(ok)), Point2f(ri + 0.3, median(ok))];
                           color=:black, linewidth=2.5)
         end
@@ -467,20 +491,25 @@ if has_dyn
         if endswith(name, "_p")
             hlines!(ax, [o[:wave_alpha]]; color=:red, linestyle=:dash)
             ylims!(ax, -0.02, 1.17)
-            for (ri, B) in enumerate(recbouts)          # share of sinusoidal / zigzag bouts
+            # share of bouts with a wave (red) / a zigzag (purple) above each column; with many
+            # recordings the numbers would collide: recording_summary.png has them all
+            for (ri, B) in enumerate(recbouts)
+                length(recs) <= 8 || break
                 local w = filter(isfinite, [wave_flag(b, p) for b in B])
                 isempty(w) && continue
                 local z = filter(isfinite, [zigzag_flag(b, p) for b in B])
-                text!(ax, ri, 1.14; text=@sprintf("wave %.0f%% (%d/%d)", 100mean(w), Int(sum(w)), length(w)),
-                      align=(:center, :top), fontsize=10, color=:firebrick)
-                isempty(z) || text!(ax, ri, 1.07; text=@sprintf("zigzag %.0f%% (%d)", 100mean(z), Int(sum(z))),
-                                    align=(:center, :top), fontsize=10, color=:purple)
+                text!(ax, ri, 1.15; text=@sprintf("%.0f%%", 100mean(w)), align=(:center, :top), fontsize=13,
+                      color=:firebrick, font=:bold)
+                isempty(z) || text!(ax, ri, 1.07; text=@sprintf("%.0f%%", 100mean(z)), align=(:center, :top),
+                                    fontsize=13, color=:purple, font=:bold)
             end
+
         end
         xlims!(ax, 0.4, length(recs) + 0.6)
         nnan > 0 && text!(ax, 0.98, 0.98; text="$nnan NaN", space=:relative, align=(:right, :top),
                           fontsize=11, color=:gray40)
     end
+    rec_legend!(fig[3, 1:5])
     save(joinpath(outdir, "bout_dynamics.png"), fig)
     @info "wrote bout_dynamics.png"
 end
@@ -572,6 +601,222 @@ if has_dyn
             @info "wrote $out"
         end
     end
+end
+
+# ── cartography: where the syllables / bouts lie, with real examples of each type ──
+# Each syllable (bout) is a point in a 2-D map of all its compared features: z-scored over all
+# syllables (bouts: within their length band, as compared), PCA. k-means on the first PCs gives
+# 5 types; for each type and each batch (or recording, without batches) the real call nearest
+# the type's centre is shown as a spectrogram, with the share of that batch's calls of that type.
+# Descriptive: calls of one animal are not independent (the animal-level joint test is
+# batch_multivariate.csv from compare_batches).
+const N_TYPES = 5
+batch_col = hasproperty(first(recs), :batch) && length(unique(string(r.batch) for r in recs)) >= 2
+group_of = Dict(recording_key(r) => (batch_col ? string(r.batch) : stem_of(r)) for r in recs)
+cgroups = unique(group_of[recording_key(r)] for r in recs)
+gcolor(g) = batch_col ? (length(cgroups) == 2 ? (g == cgroups[1] ? :steelblue : :darkorange) :
+                         Makie.wong_colors()[mod1(findfirst(==(g), cgroups), 7)]) :
+            reccolor(findfirst(r -> stem_of(r) == g, recs))
+
+"""Robust z-scores (median / MAD, clamped at ±5) per feature, within `band`; columns covered
+by < 50 % of rows and rows with < 50 % of the features dropped; missing → 0."""
+function zprofile(rows, feats; band=r -> 1)
+    X = [col(r, f) for r in rows, f in feats]
+    Z = fill(NaN, size(X))
+    bands = band.(rows)
+    for j in eachindex(feats), b in unique(bands)
+        ii = findall(==(b), bands)
+        v = X[ii, j]; ok = isfinite.(v)
+        count(ok) >= 5 || continue
+        m = median(v[ok]); sd = 1.4826 * median(abs.(v[ok] .- m))
+        sd > 0 || (sd = std(v[ok]))
+        sd > 0 || continue
+        Z[ii[ok], j] = clamp.((v[ok] .- m) ./ sd, -5, 5)
+    end
+    fj = findall(>=(0.5), vec(mean(isfinite.(Z); dims=1)))
+    Z = Z[:, fj]
+    keep = findall(vec(mean(isfinite.(Z); dims=2)) .>= 0.5)
+    Z = Z[keep, :]
+    Z[.!isfinite.(Z)] .= 0.0
+    return keep, Z, collect(feats[fj])
+end
+
+"""k-means++ (fixed seed): cluster index per row and the centres."""
+function kmeans_pp(X, k; seed=1, iters=100)
+    rng = Xoshiro(seed); n = size(X, 1); k = min(k, n)
+    C = reshape(X[rand(rng, 1:n), :], 1, :)
+    while size(C, 1) < k
+        d2 = [minimum(sum(abs2, X[i, :] .- C[c, :]) for c in 1:size(C, 1)) for i in 1:n]
+        sum(d2) > 0 || break
+        r = rand(rng) * sum(d2); i = findfirst(>=(r), cumsum(d2))
+        C = vcat(C, X[i:i, :])
+    end
+    lab = zeros(Int, n)
+    for _ in 1:iters
+        new = [argmin([sum(abs2, X[i, :] .- C[c, :]) for c in 1:size(C, 1)]) for i in 1:n]
+        new == lab && break
+        lab = new
+        for c in 1:size(C, 1)
+            any(==(c), lab) && (C[c, :] = vec(mean(X[lab .== c, :]; dims=1)))
+        end
+    end
+    return lab, C
+end
+
+const CARTO_AUDIO = Dict{Any,Any}()
+const csp = FeatureParams().spec
+function carto_audio(rec)
+    get!(CARTO_AUDIO, recording_key(rec)) do
+        a = rec.audio === missing ? "" : string(rec.audio)
+        (isempty(a) || !isfile(a)) && return nothing
+        x, fs = load_audio(a; channel=max(1, rec.channel))
+        x = Float64.(x)
+        (x, Float64(fs), reshape(noise_floor(x, fs, csp), :, 1))
+    end
+end
+recof = Dict(recording_key(r) => r for r in recs)
+
+"""dB-above-floor spectrogram of t0 … t0 + T s (zeros outside the recording)."""
+function carto_spec(x, fs, fl, t0, T)
+    n0 = round(Int, t0 * fs); n = round(Int, T * fs)
+    seg = [1 <= n0 + i - csp.nfft ÷ 2 <= length(x) ? x[n0+i-csp.nfft÷2] : 0.0 for i in 1:n+csp.nfft]
+    S = spec_frames(seg, fs, csp, 1:USVPipeline.nframes(length(seg), csp))
+    return clamp.(10 .* log10.(S ./ fl .+ 1e-12), 0, o[:db_max])
+end
+
+function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
+    length(rows) >= 2N_TYPES || return
+    keep, Z, F = zprofile(rows, feats; band)
+    (length(keep) >= 2N_TYPES && length(F) >= 2) || return
+    R = rows[keep]
+    coords, load, ex = latent_map(Z; k=min(5, length(F)))
+    lab, C = kmeans_pp(coords, N_TYPES; seed=1)
+    K = size(C, 1)
+    order_ = sortperm([count(==(c), lab) for c in 1:K]; rev=true)          # biggest type first
+    grp = [group_of[recording_key(r)] for r in R]
+    G = length(cgroups) <= 4 ? cgroups : ["all"]                            # example columns
+    ingroup(i, g) = g == "all" || grp[i] == g
+    # the real call of each group nearest each type's centre
+    ex_idx = [begin
+                  cand = findall(i -> ingroup(i, g) && lab[i] == c, eachindex(R))
+                  isempty(cand) && (cand = findall(i -> ingroup(i, g), eachindex(R)))
+                  isempty(cand) ? 0 : cand[argmin([sum(abs2, coords[i, :] .- C[c, :]) for i in cand])]
+              end for c in order_, g in G]
+    share(c, g) = (m = count(i -> ingroup(i, g), eachindex(R)); m == 0 ? NaN : 100 * count(i -> ingroup(i, g) && lab[i] == c, eachindex(R)) / m)
+    # common thumbnail duration
+    durs = [offset(R[i]) - onset(R[i]) for i in ex_idx if i > 0]
+    T = min(what == "syllables" ? 0.2 : 2.0, maximum(durs; init=0.02)) + (what == "syllables" ? 0.01 : 0.06)
+    has_audio = any(i -> i > 0 && carto_audio(recof[recording_key(R[i])]) !== nothing, ex_idx)
+
+    tw = what == "syllables" ? 230 : 420
+    fig = Figure(size=(950 + (has_audio ? length(G) * tw + 170 : 0), 1000))
+    Label(fig[0, 1:(has_audio ? length(G) + 2 : 1)],
+          "$(uppercasefirst(what)) cartography — PCA of all compared features (z-scores$(what == "bouts" ? " within length bands" : "")); " *
+          "× = centres of $K types (k-means), rings = the real $(what == "bouts" ? "bout" : "syllable") nearest each centre" *
+          (G == ["all"] ? "" : " in each $(batch_col ? "batch" : "recording")") *
+          "\n% = share of the $(batch_col ? "batch" : "recording")'s $what of that type. Descriptive: $what of one animal are not independent.";
+          fontsize=17, tellwidth=false)
+    ax = Axis(fig[1:K, 1]; xlabel=@sprintf("PC1 (%.0f%%)", 100ex[1]), ylabel=@sprintf("PC2 (%.0f%%)", 100ex[2]),
+              width=820, height=820, title="$(length(R)) $what, $(length(F)) features", titlesize=16)
+    rng = Xoshiro(2)
+    for g in cgroups
+        ii = findall(==(g), grp)
+        isempty(ii) && continue
+        jj = length(ii) > 3000 ? ii[randperm(rng, length(ii))[1:3000]] : ii
+        scatter!(ax, coords[jj, 1], coords[jj, 2]; color=(gcolor(g), 0.25), markersize=5)
+    end
+    for g in cgroups                                                     # group centroids
+        ii = findall(==(g), grp)
+        isempty(ii) && continue
+        scatter!(ax, [mean(coords[ii, 1])], [mean(coords[ii, 2])]; color=gcolor(g), marker=:diamond,
+                 markersize=24, strokecolor=:black, strokewidth=2)
+    end
+    # axes limits from the bulk, so a few outliers do not shrink the map
+    qx = quantile(coords[:, 1], (0.005, 0.995)); qy = quantile(coords[:, 2], (0.005, 0.995))
+    padx, pady = 0.08 * (qx[2] - qx[1]), 0.08 * (qy[2] - qy[1])
+    limits!(ax, qx[1] - padx, qx[2] + padx, qy[1] - pady, qy[2] + pady)
+    # loading arrows: the features that shape the two axes most
+    L = load[:, 1:2]
+    sc = 0.45 * min(qx[2] - qx[1], qy[2] - qy[1]) / max(maximum(sqrt.(sum(abs2, L; dims=2))), 1e-9)
+    len = vec(sqrt.(sum(abs2, L; dims=2)))
+    # only the arrows that shape the map: short ones would pile their labels up at the centre
+    for j in filter(j -> len[j] >= 0.4 * maximum(len), sortperm(len; rev=true)[1:min(6, end)])
+        arrows2d!(ax, [0.0], [0.0], [sc * L[j, 1]], [sc * L[j, 2]]; color=(:gray20, 0.8), shaftwidth=2,
+                  tipwidth=10, tiplength=10)
+        # label inside the map from the tip (never cut by the axis edge), with a white halo
+        textlabel!(ax, Point2f(sc * L[j, 1], sc * L[j, 2]); text=string(F[j]), fontsize=14, font=:bold,
+                        text_align=(L[j, 1] >= 0 ? :right : :left, L[j, 2] >= 0 ? :bottom : :top),
+                        offset=(0, L[j, 2] >= 0 ? 8 : -8), background_color=(:white, 0.8), strokewidth=0,
+                        padding=2)
+    end
+    # type centres and the chosen examples
+    # examples first (rings), then the type centres (cross) with their number beside, haloed
+    for (t, c) in enumerate(order_), (gi, g) in enumerate(G)
+        i = ex_idx[t, gi]
+        i > 0 || continue
+        scatter!(ax, [coords[i, 1]], [coords[i, 2]]; color=:transparent, markersize=18,
+                 strokecolor=g == "all" ? :black : gcolor(g), strokewidth=3)
+    end
+    for (t, c) in enumerate(order_)
+        scatter!(ax, [C[c, 1]], [C[c, 2]]; color=:black, marker=:xcross, markersize=16)
+        # number on the side away from the map centre (where the batch centroids sit)
+        right, up = C[c, 1] >= 0, C[c, 2] >= 0
+        textlabel!(ax, Point2f(C[c, 1], C[c, 2]); text=string(t), text_align=(right ? :left : :right, up ? :bottom : :top),
+                   offset=(right ? 9 : -9, up ? 7 : -7),
+                   fontsize=20, font=:bold, background_color=(:white, 0.85), strokecolor=:black, strokewidth=1.5,
+                   padding=3)
+    end
+    Legend(fig[K+1, 1], [MarkerElement(color=gcolor(g), marker=:circle, markersize=14) for g in cgroups], cgroups;
+           orientation=:horizontal, nbanks=cld(length(cgroups), 6), tellwidth=false)
+    if has_audio
+        for (t, c) in enumerate(order_)
+            Label(fig[t, 2], "type $t\n" * join((g == "all" ? @sprintf("%.0f%%", share(c, g)) :
+                                                 @sprintf("%s %.0f%%", g, share(c, g)) for g in G), "\n");
+                  fontsize=14, font=:bold, tellheight=false, halign=:right, justification=:right)
+            for (gi, g) in enumerate(G)
+                i = ex_idx[t, gi]
+                i > 0 || continue
+                rec = recof[recording_key(R[i])]
+                a = carto_audio(rec)
+                axs = Axis(fig[t, gi+2]; width=tw, height=150, titlesize=13,
+                           title=t == 1 ? (g == "all" ? "examples" : g) : "",
+                           titlecolor=g == "all" ? :black : gcolor(g))
+                hidedecorations!(axs)
+                axs.spinewidth = 3
+                axs.leftspinecolor = axs.rightspinecolor = axs.topspinecolor = axs.bottomspinecolor = g == "all" ? :black : gcolor(g)
+                a === nothing && continue
+                x, fs, fl = a
+                t0 = onset(R[i]) - (what == "syllables" ? 0.005 : 0.03)
+                Zs = carto_spec(x, fs, fl, t0, T)
+                _, freqs = band_bins(fs, csp)
+                heatmap!(axs, range(0, T; length=size(Zs, 2)), freqs ./ 1000, permutedims(Zs); colormap=:grays,
+                         colorrange=(0, o[:db_max]))
+                ylims!(axs, 30, min(110, fs / 2000))
+            end
+        end
+        Label(fig[K+1, 3:length(G)+2], @sprintf("each tile: %.0f ms, 30–110 kHz", 1000T); fontsize=13,
+              tellwidth=false, color=:gray30)
+    end
+    resize_to_layout!(fig)
+    save(joinpath(outdir, file), fig)
+    @info "wrote $file"
+end
+
+if !isempty(syls)
+    sfeats = [c for c in USVPipeline.COMPARE_SYLLABLE_FEATURES if hasproperty(first(syls), c)]
+    # deviations: the band version when present (as compared within length bands)
+    hasproperty(first(syls), :f_abs_dev_band_pct) &&
+        (sfeats = [c === :f_abs_dev_pct ? :f_abs_dev_band_pct : c === :level_abs_dev_db ? :level_abs_dev_band_db : c for c in sfeats])
+    srows = [s for g in recsyls for s in g if isfinite(col(s, :center_khz))]
+    draw_cartography("cartography_syllables.png", srows, sfeats, "syllables";
+                     onset=s -> num(s.onset_s), offset=s -> num(s.offset_s))
+end
+if !isempty(bouts) && hasproperty(first(bouts), :n_syllables)
+    bfeats = [c for c in USVPipeline.COMPARE_BOUT_FEATURES if !(c in USVPipeline.LENGTH_FEATURES) && hasproperty(first(bouts), c)]
+    brows = [b for B in recbouts for b in B]
+    edges_ = collect(USVPipeline.BOUT_LENGTH_BINS)
+    draw_cartography("cartography_bouts.png", brows, bfeats, "bouts"; band=b -> length_bin(col(b, :n_syllables), edges_),
+                     onset=b -> num(b.onset), offset=b -> num(b.offset))
 end
 
 # ── spectrogram pages ─────────────────────────────────────────────────
