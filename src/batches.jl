@@ -403,6 +403,13 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
     end
     q = bh_qvalues([r.p for r in table])
     table = [merge(r, (q=q[i], significant=isfinite(q[i]) && q[i] <= fdr)) for (i, r) in enumerate(table)]
+    # all features at once: joint test + latent map (cartography.jl); not part of the FDR family
+    sets = (("all", nothing), ("sequence pattern", RHYTHM_FEATURES))
+    carto = [batch_cartography(units; label_a, label_b, paired, features=fs, name=nm, n_perm,
+                               rng=Xoshiro(hash((seed, nm))), infer=identified) for (nm, fs) in sets]
+    bout_sets = ([f for f in bout_features if !(f in LENGTH_FEATURES)], collect(RHYTHM_FEATURES))
+    bmaps = [bout_map(bts, side_rec, units_rec; features=fs, bandof, length_by, rng=Xoshiro(hash((seed, i))))
+             for (i, fs) in enumerate(bout_sets)]
     if outdir !== nothing
         mkpath(outdir)
         pp.adjust_quality && CSV.write(joinpath(outdir, "quality_fits.csv"), info.quality_fits)
@@ -413,8 +420,24 @@ function compare_batches(files_a::AbstractVector, files_b::AbstractVector; chann
                              unit=string(units_rec[r.file_index]))) for r in rec_rows])
         CSV.write(joinpath(outdir, "batch_compare.csv"), table)
         CSV.write(joinpath(outdir, "batch_units.csv"), units)
+        lab(s) = s == 1 ? String(label_a) : String(label_b)
+        CSV.write(joinpath(outdir, "batch_multivariate.csv"),
+                  [(set=c.name, design=design_label, n_features=length(c.features), p=c.p, p_min=c.p_min,
+                    exact=c.exact, distance=c.distance, rms_shift_sd=c.rms_shift_sd, spread_a=c.spread_a,
+                    spread_b=c.spread_b, spread_p=c.spread_p, units_a=c.units_a, units_b=c.units_b,
+                    pc1_explained=c.explained[1], pc2_explained=c.explained[2]) for c in carto])
+        CSV.write(joinpath(outdir, "batch_map.csv"),
+                  [(set=c.name, batch=lab(pt[1]), unit=pt[2], pc1=c.coords[i, 1], pc2=c.coords[i, 2])
+                   for c in carto for (i, pt) in enumerate(c.points)])
+        tot(c) = sum(abs2, c.shift)
+        CSV.write(joinpath(outdir, "batch_map_features.csv"),
+                  [(set=c.name, feature=f, coverage=c.coverage[j], shift_sd=c.shift[j],
+                    contribution_pct=tot(c) > 0 ? 100 * c.shift[j]^2 / tot(c) : NaN,
+                    pc1_loading=c.loadings[j, 1], pc2_loading=c.loadings[j, 2])
+                   for c in carto for (j, f) in enumerate(c.features)])
     end
-    info = merge(info, (design=design_label, fdr=Float64(fdr), enrolled_a=length(ma), enrolled_b=length(mb)))
+    info = merge(info, (design=design_label, fdr=Float64(fdr), enrolled_a=length(ma), enrolled_b=length(mb),
+                        cartography=carto, bout_maps=bmaps))
     return table, units, results, syl, bts, info
 end
 

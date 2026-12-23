@@ -147,3 +147,41 @@ end
     _, rows1, _ = assemble_tables([r]; threshold=0.5, pp=PipelineParams(wave_alpha=1.0))
     @test rows1[2].f_is_wave == 1 && isfinite(rows1[2].f_wave_hz)
 end
+
+@testset "Zigzag: a regular alternation counts as a wave" begin
+    rng = Xoshiro(21)
+    n = 24
+    zz = [70 + 5(-1)^k for k in 0:n-1] .+ 0.3randn(rng, n)
+    t = cumsum([0; 0.075 .* (1 .+ 0.3randn(rng, n - 1))])      # uneven gaps (30 % jitter)
+    s = sequence_features(zz; t)
+    @test s.wave_p <= 0.01 && s.wave_shape == "zigzag"
+    @test s.wave_amplitude ≈ 5 atol = 0.3
+    @test s.wave_period ≈ 2 * median(diff(t))
+    @test s.search_max ≈ 1 / (2 * median(diff(t)))
+    # the previous search (sinusoids only, up to 1 cycle per 3 intervals) missed it
+    @test sequence_features(zz; t, zigzag=false).wave_p > 0.05
+    # an irregular alternation (20 % of the steps break the pattern) is not a wave
+    sgn = 1; v = Float64[]
+    for _ in 1:n
+        push!(v, 70 + 5sgn + 0.3randn(rng)); rand(rng) < 0.8 && (sgn = -sgn)
+    end
+    @test sequence_features(v; t).wave_p > 0.05
+    # evenly spaced: the sine at 2 intervals per cycle is all zeros; no spurious direction
+    te = (0:n-1) .* 0.075
+    noise = 70 .+ randn(Xoshiro(3), n)
+    @test sequence_features(noise; t=te).wave_r2 < 0.6
+    # a gap (invalid syllable) keeps the parity of the original positions
+    zg = copy(zz); zg[7] = NaN
+    @test sequence_features(zg; t).wave_shape == "zigzag"
+    # smooth waves are still "sine"; bout columns carry the shape only when significant
+    w = sequence_features(70 .+ 4sinpi.(2te ./ 0.5); t=te)
+    @test w.wave_shape == "sine"
+    @test w.wave_period ≈ 0.5 atol = 0.01
+    c = USVPipeline._dynamics_columns(zz, t; prefix="f", unit="khz")
+    @test c.f_wave_shape == "zigzag" && c.f_is_wave == 1
+    @test c.f_wave_hz ≈ 1 / (2 * median(diff(t)))
+    cn = USVPipeline._dynamics_columns(noise, te; prefix="f", unit="khz", wave_alpha=0.001)  # p ≥ 1/200
+    @test cn.f_is_wave == 0 && cn.f_wave_shape == "" && isnan(cn.f_wave_hz)
+    # a fixed band in Hz is searched as given: no zigzag candidate
+    @test sequence_features(zz; t, wave_band=(1.0, 3.0)).wave_shape != "zigzag"
+end

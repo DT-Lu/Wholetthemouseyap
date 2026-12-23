@@ -23,7 +23,9 @@
 # The unit of comparison is the animal, not the syllable (see src/batches.jl and README):
 # animal medians within bout-length bands → B − A → permutation p → Benjamini–Hochberg q.
 # Writes syllables.csv, bouts.csv, files.csv (+ batch, unit), batch_compare.csv, batch_units.csv,
-# and plots/batch_effects.png, plots/batch_significant.png. plot_bouts.jl also works on the folder.
+# batch_multivariate.csv, batch_map.csv, batch_map_features.csv (all features at once),
+# and plots/batch_effects.png, plots/batch_significant.png, plots/batch_map.png.
+# plot_bouts.jl also works on the folder.
 
 include(joinpath(@__DIR__, "..", "src", "USVPipeline.jl"))
 using .USVPipeline, CSV, CairoMakie, Statistics, Printf
@@ -115,6 +117,19 @@ end
 println("\n≈ = within bout-length bands. g = Hedges' g (paired: dz). (n/n) = contributing units per group.")
 println("All features: batch_compare.csv; per-unit values: batch_units.csv.")
 
+# ── all features at once (cartography.jl) ───────────────────────────
+println("\nAll features at once (joint test over each animal's profile; not part of the FDR family):")
+for c in info.cartography
+    top = sortperm(abs.(c.shift); rev=true)[1:min(3, end)]
+    drivers = join([@sprintf("%s %+.2f", c.features[j], c.shift[j]) for j in top if isfinite(c.shift[j])], ", ")
+    @printf("  %-17s %2d features  shift %.2f SD per feature  p %s  (p_min %s)  spread %s %.2f / %s %.2f%s\n",
+            c.name, length(c.features), c.rms_shift_sd, isfinite(c.p) ? @sprintf("%.4f", c.p) : "–",
+            isfinite(c.p_min) ? @sprintf("%.4f", c.p_min) : "–", label_a, c.spread_a, label_b, c.spread_b,
+            isfinite(c.spread_p) && c.spread_p <= 0.05 ? @sprintf(" (spread differs, p %.3f: read the shift with care)", c.spread_p) : "")
+    isempty(drivers) || println("                    largest shifts (SD): ", drivers)
+end
+println("Profiles, map coordinates and loadings: batch_multivariate.csv, batch_map.csv, batch_map_features.csv.")
+
 # ── plots ────────────────────────────────────────────────────────────
 pdir = joinpath(outdir, "plots"); mkpath(pdir)
 ok = filter(r -> isfinite(r.hedges_g), table)
@@ -168,5 +183,66 @@ if !isempty(show_rows)
         end
     end
     save(joinpath(pdir, "batch_significant.png"), fig)
+end
+# ── latent map: animals (top, with the joint test) and bouts (bottom, descriptive) ─────
+let C = info.cartography, BM = info.bout_maps
+    colour(side) = side == 1 ? :steelblue : :darkorange
+    fig = Figure(size=(1300, 1150))
+    Label(fig[0, 1:2], "Latent map — PCA of z-scored profiles (within bout-length bands); " *
+          "big markers = batch centroids, arrows = the features loading most on the axes"; fontsize=15, tellwidth=false)
+    for (ci, c) in enumerate(C)
+        ax = Axis(fig[1, ci]; xlabel=@sprintf("PC1 (%.0f%%)", 100c.explained[1]),
+                  ylabel=@sprintf("PC2 (%.0f%%)", 100c.explained[2]),
+                  title=@sprintf("%s, animals: %d features, shift %.2f SD/feature, p %s%s", c.name, length(c.features),
+                                 c.rms_shift_sd, isfinite(c.p) ? @sprintf("%.3g", c.p) : "– (descriptive)",
+                                 isfinite(c.spread_p) && c.spread_p <= 0.05 ? ", spread differs" : ""),
+                  titlesize=13)
+        (isempty(c.points) || any(isnan, c.coords)) && continue
+        X, Y = c.coords[:, 1], c.coords[:, 2]
+        side = [pt[1] for pt in c.points]
+        if info.design == "paired"
+            for u in unique(pt[2] for pt in c.points)
+                ia = findfirst(==((1, u)), c.points); ib = findfirst(==((2, u)), c.points)
+                (ia === nothing || ib === nothing) && continue
+                lines!(ax, [X[ia], X[ib]], [Y[ia], Y[ib]]; color=(:gray40, 0.5))
+            end
+        end
+        for sd in 1:2
+            ii = findall(==(sd), side)
+            isempty(ii) && continue
+            scatter!(ax, X[ii], Y[ii]; color=(colour(sd), 0.8), markersize=11, label=sd == 1 ? label_a : label_b)
+            scatter!(ax, [mean(X[ii])], [mean(Y[ii])]; color=colour(sd), marker=:diamond, markersize=22,
+                     strokecolor=:black, strokewidth=1.5)
+        end
+        # biplot arrows: top features by loading on the two shown components
+        L = c.loadings
+        sc = 0.8 * maximum(abs, vcat(X, Y)) / max(1e-9, maximum(sqrt.(L[:, 1] .^ 2 .+ L[:, 2] .^ 2)))
+        for j in sortperm(L[:, 1] .^ 2 .+ L[:, 2] .^ 2; rev=true)[1:min(6, end)]
+            arrows2d!(ax, [0.0], [0.0], [sc * L[j, 1]], [sc * L[j, 2]]; color=(:gray25, 0.8), shaftwidth=1.5,
+                      tipwidth=8, tiplength=8)
+            text!(ax, sc * L[j, 1], sc * L[j, 2]; text=c.features[j], fontsize=10, color=:gray20,
+                  align=(L[j, 1] >= 0 ? :left : :right, :bottom))
+        end
+        axislegend(ax; position=:rb, framevisible=false)
+    end
+    for (ci, b) in enumerate(BM)
+        ax = Axis(fig[2, ci]; xlabel=@sprintf("PC1 (%.0f%%)", 100b.explained[1]),
+                  ylabel=@sprintf("PC2 (%.0f%%)", 100b.explained[2]),
+                  title="$(C[ci].name), bouts: $(length(b.side)) bouts (descriptive — bouts of one animal are not independent)",
+                  titlesize=13)
+        (isempty(b.side) || any(isnan, b.coords)) && continue
+        for sd in 1:2
+            ii = findall(==(sd), b.side)
+            isempty(ii) && continue
+            scatter!(ax, b.coords[ii, 1], b.coords[ii, 2]; color=(colour(sd), 0.25), markersize=5)
+            # one centroid per animal: where each animal's bouts sit
+            for u in unique(b.unit[ii])
+                jj = ii[b.unit[ii] .== u]
+                scatter!(ax, [mean(b.coords[jj, 1])], [mean(b.coords[jj, 2])]; color=colour(sd), markersize=12,
+                         strokecolor=:black, strokewidth=1)
+            end
+        end
+    end
+    save(joinpath(pdir, "batch_map.png"), fig)
 end
 println("Plot directory: $pdir")
