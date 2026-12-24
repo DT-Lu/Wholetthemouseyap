@@ -611,13 +611,18 @@ end
 # real call of each batch nearest its centre (a representative pair, drawn as an arrow);
 # (b) real calls nearest equally spaced steps along the vector; (c) the vector feature by
 # feature; (d) vector score: cosine of each animal's own shift with the (leave-one-out) vector,
-# against differences between animals of the same batch. Without two batches: PCA map, (a) only.
+# against differences between animals of the same batch. With exactly two recordings (1:1) the
+# groups are the recordings, and (d) uses consecutive parts of each. Otherwise: PCA map, (a) only.
 # Descriptive: calls of one animal are not independent (the animal-level joint test is
 # batch_multivariate.csv from compare_batches).
 const N_TYPES = 5
 batch_col = hasproperty(first(recs), :batch) && length(unique(string(r.batch) for r in recs)) >= 2
 group_of = Dict(recording_key(r) => (batch_col ? string(r.batch) : stem_of(r)) for r in recs)
 cgroups = unique(group_of[recording_key(r)] for r in recs)
+# exactly one recording per side: the 1:1 comparison. Long recording names stay in the legend; the
+# figure says A and B
+const duo = length(recs) == 2 && length(cgroups) == 2
+short(g) = duo && !batch_col && g in cgroups ? string('A' + findfirst(==(g), cgroups) - 1) : g
 gcolor(g) = batch_col ? (length(cgroups) == 2 ? (g == cgroups[1] ? :steelblue : :darkorange) :
                          Makie.wong_colors()[mod1(findfirst(==(g), cgroups), 7)]) :
             reccolor(findfirst(r -> stem_of(r) == g, recs))
@@ -713,9 +718,12 @@ end
 cosine(a, b) = (na = sqrt(sum(abs2, a)); nb = sqrt(sum(abs2, b)); na > 0 && nb > 0 ? sum(a .* b) / (na * nb) : NaN)
 
 function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
-    length(rows) >= 2N_TYPES || return
-    keep, Z, F = zprofile(rows, feats; band)
-    (length(keep) >= 2N_TYPES && length(F) >= 2) || return
+    keep, Z, F = isempty(rows) ? (Int[], zeros(0, 0), Symbol[]) : zprofile(rows, feats; band)
+    if length(keep) < 2N_TYPES || length(F) < 2
+        @warn "$file not drawn: only $(length(keep)) of $(length(rows)) $what have enough measured features (need $(2N_TYPES))" *
+              (what == "bouts" ? "; a bout-length band needs at least 5 bouts" : "")
+        return
+    end
     R = rows[keep]
     grp = [group_of[recording_key(r)] for r in R]
     rk = [recording_key(r) for r in R]
@@ -727,6 +735,17 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     mouse(k) = hasproperty(recof[k], :mouse_id) ? string(recof[k].mouse_id) : string(k)
     paired = hasproperty(first(recs), :design) && string(first(recs).design) == "paired"
     uk = [(g, mouse(k)) for (g, k) in zip(grp, rk)]
+    # two recordings (1:1): no animals to compare, so the units are consecutive parts of each recording
+    if duo
+        paired = false
+        for g in cgroups
+            ii = findall(==(g), grp)
+            nb = clamp(length(ii) ÷ 3, 1, 5)
+            for (k, i) in enumerate(ii[sortperm([onset(R[i]) for i in ii])])
+                uk[i] = (g, string(cld(k * nb, length(ii))))
+            end
+        end
+    end
     units = unique(uk)
     if paired && length(cgroups) == 2                    # paired: only mice present in both batches
         filter!(u -> all(g -> (g, u[2]) in uk, cgroups), units)
@@ -734,7 +753,7 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     ucen = Dict(u => vec(mean(Z[uk .== Ref(u), :]; dims=1)) for u in units)
     gcen(g; skip=()) = (us = [u for u in units if u[1] == g && !(u in skip)];
                         isempty(us) ? fill(NaN, length(F)) : vec(mean(reduce(hcat, [ucen[u] for u in us]); dims=2)))
-    vec_mode = batch_col && length(cgroups) == 2 &&
+    vec_mode = (batch_col || duo) && length(cgroups) == 2 &&
                all(g -> any(u -> u[1] == g, units), cgroups)
     local v, vhat, u1, xs, ys, xlab, ylab, load, ex
     if vec_mode
@@ -748,7 +767,7 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
         u1[argmax(abs.(u1))] < 0 && (u1 = -u1)
         ys = Xo * u1
         tot = sum(abs2, X)
-        xlab = @sprintf("%s → %s direction (SD; %.0f%% of variance)", gA, gB, 100sum(abs2, xs) / tot)
+        xlab = @sprintf("%s → %s direction (SD; %.0f%% of variance)", short(gA), short(gB), 100sum(abs2, xs) / tot)
         ylab = @sprintf("largest remaining variation (SD; %.0f%%)", 100sum(abs2, ys) / tot)
     else
         coords, load, ex = latent_map(Z; k=2)
@@ -777,15 +796,19 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     T = min(what == "syllables" ? 0.2 : 2.0, maximum(durs; init=0.02)) + (what == "syllables" ? 0.01 : 0.06)
     has_audio = any(i -> i > 0 && !isempty(carto_path(recof[recording_key(R[i])])), ex_idx)
     tw = what == "syllables" ? 230 : 420
+    # layout rows: the map spans the K rows of tiles; without audio it has one row, and (b) is left out
+    KR = has_audio ? K : 1
+    row_c = has_audio ? K + 4 : 3
 
     fig = Figure(size=(1800, 1800))
-    ncol = has_audio ? length(G) + 2 : 1
+    ncol = has_audio ? length(G) + 2 : vec_mode ? 2 : 1       # without audio: no tiles, (d) in column 2
     Label(fig[0, 1:ncol], "$(uppercasefirst(what)) cartography — features z-scored$(what == "bouts" ? " within bout-length bands" : ""); " *
-          (vec_mode ? "x = the $(cgroups[1]) → $(cgroups[2]) attribute vector (difference of the batch centroids), " *
+          (vec_mode ? "x = the $(short(cgroups[1])) → $(short(cgroups[2])) attribute vector (difference of the $(duo ? "recording" : "batch") centroids), " *
                       "y = the largest variation left" : "PCA") *
-          "\nDescriptive: $what of one animal are not independent (animal-level test: batch_multivariate.csv).";
+          (duo ? "\nDescribes these two recordings only: with one recording per side, it says nothing about animals or treatments." :
+                 "\nDescriptive: $what of one animal are not independent (animal-level test: batch_multivariate.csv).");
           fontsize=18, tellwidth=false)
-    ax = Axis(fig[1:K, 1]; xlabel=xlab, ylabel=ylab, width=820, height=820,
+    ax = Axis(fig[1:KR, 1]; xlabel=xlab, ylabel=ylab, width=820, height=820,
               title=vec_mode ? "(a) focus view — $(length(R)) $what, $(length(F)) features; arrows = representative pairs" :
                                "$(length(R)) $what, $(length(F)) features", titlesize=16)
     rng = Xoshiro(2)
@@ -802,7 +825,7 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
         # the attribute vector itself, centroid to centroid, and the walk's steps
         (ax0, ay0), (ax1, ay1) = plane(gcen(cgroups[1])), plane(gcen(cgroups[2]))
         arrows2d!(ax, [ax0], [ay0], [ax1 - ax0], [ay1 - ay0]; color=:black, shaftwidth=4, tipwidth=16, tiplength=14)
-        for (k, s) in enumerate(steps)
+        for (k, s) in enumerate(has_audio ? steps : Float64[])
             scatter!(ax, [s], [qy[1] - 0.5pady]; marker=:utriangle, color=:black, markersize=14)
             text!(ax, s, qy[1] - 0.5pady; text=string('a' + k - 1), offset=(0, 9), align=(:center, :bottom),
                   fontsize=14, font=:bold)
@@ -858,22 +881,23 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
                    offset=(9dx, 7dy), fontsize=20, font=:bold, background_color=(:white, 0.85),
                    strokecolor=:black, strokewidth=1.5, padding=3)
     end
-    Legend(fig[K+1, 1], [MarkerElement(color=gcolor(g), marker=:circle, markersize=14) for g in cgroups], cgroups;
-           orientation=:horizontal, nbanks=cld(length(cgroups), 6), tellwidth=false)
+    Legend(fig[KR+1, 1], [MarkerElement(color=gcolor(g), marker=:circle, markersize=14) for g in cgroups],
+           [short(g) == g ? g : "$(short(g)) = $g" for g in cgroups];
+           orientation=:horizontal, nbanks=duo ? 2 : cld(length(cgroups), 6), tellwidth=false)
     if has_audio
         for (t, c) in enumerate(order_)
-            txt = "type $t\n" * join((g == "all" ? @sprintf("%.0f%%", share(c, g)) : @sprintf("%s %.0f%%", g, share(c, g)) for g in G), "\n")
+            txt = "type $t\n" * join((g == "all" ? @sprintf("%.0f%%", share(c, g)) : @sprintf("%s %.0f%%", short(g), share(c, g)) for g in G), "\n")
             isfinite(paircos[t]) && (txt *= @sprintf("\npair cos %+.2f", paircos[t]))
             Label(fig[t, 2], txt; fontsize=14, font=:bold, tellheight=false, halign=:right, justification=:right)
             for (gi, g) in enumerate(G)
                 i = ex_idx[t, gi]
                 if i == 0                                    # never borrow a call of another type
-                    Label(fig[t, gi+2], "no $(what == "bouts" ? "bout" : "syllable") of this type\nin $g"; fontsize=14, color=:gray40,
+                    Label(fig[t, gi+2], "no $(what == "bouts" ? "bout" : "syllable") of this type\nin $(short(g))"; fontsize=14, color=:gray40,
                           width=tw, height=150)
                     continue
                 end
                 spec_tile!(fig[t, gi+2], R[i], T, what; color=g == "all" ? :black : gcolor(g),
-                                    title=t == 1 ? (g == "all" ? "examples" : g) : "", width=tw, height=150)
+                                    title=t == 1 ? (g == "all" ? "examples" : short(g)) : "", width=tw, height=150)
             end
         end
         Label(fig[K+1, 3:ncol], @sprintf("each tile: %.0f ms, 30–110 kHz", 1000T) *
@@ -882,8 +906,8 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     if vec_mode
         # (b) the walk: real calls nearest equally spaced points along the vector
         if has_audio
-            Label(fig[K+2, 1:ncol], "(b) walking along the $(cgroups[1]) → $(cgroups[2]) vector: the real $(what == "bouts" ? "bout" : "syllable") " *
-                  "nearest each step a–$( 'a' + NW - 1) (5th to 95th percentile of x); frame = its batch";
+            Label(fig[K+2, 1:ncol], "(b) walking along the $(short(cgroups[1])) → $(short(cgroups[2])) vector: the real $(what == "bouts" ? "bout" : "syllable") " *
+                  "nearest each step a–$( 'a' + NW - 1) (5th to 95th percentile of x); frame = its $(duo ? "recording" : "batch")";
                   fontsize=16, font=:bold, tellwidth=false)
             gw = fig[K+3, 1:ncol] = GridLayout()
             for (k, i) in enumerate(walk)
@@ -894,8 +918,8 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
         # (c) what the vector is made of
         top = sortperm(abs.(v); rev=true)[1:min(12, length(F))]
         top = reverse(top)
-        axc = Axis(fig[K+4, 1]; title="(c) the attribute vector, feature by feature", height=420,
-                   xlabel="$(cgroups[2]) − $(cgroups[1]) (robust SD)", yticks=(1:length(top), string.(F[top])))
+        axc = Axis(fig[row_c, 1]; title="(c) the attribute vector, feature by feature", height=420,
+                   xlabel="$(short(cgroups[2])) − $(short(cgroups[1])) (robust SD)", yticks=(1:length(top), string.(F[top])))
         barplot!(axc, 1:length(top), v[top]; direction=:x,
                  color=[x >= 0 ? gcolor(cgroups[2]) : gcolor(cgroups[1]) for x in v[top]])
         vlines!(axc, [0.0]; color=:black)
@@ -907,15 +931,17 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
         # the order of two animals of one batch is arbitrary, so each pair counts in both directions
         within = [sg * cosine(ucen[q] .- ucen[p], v) for us in (uA, uB) for (k, p) in enumerate(us) for q in us[k+1:end] for sg in (1, -1)]
         filter!(isfinite, between); filter!(isfinite, within)
-        axd = Axis(fig[K+4, 2:ncol]; height=420, xlabel="cosine with the attribute vector", ylabel="count",
-                   title="(d) vector score: do all animals shift the same way?",
-                   subtitle=(paired ? "each animal's own $(cgroups[1]) → $(cgroups[2]) shift" :
-                                      "every $(cgroups[1]) × $(cgroups[2]) pair of animals") * " vs two animals of one batch",
+        axd = Axis(fig[row_c, 2:ncol]; height=420, width=has_audio ? nothing : 820, xlabel="cosine with the attribute vector", ylabel="count",
+                   title=duo ? "(d) vector score: does the difference hold throughout the recordings?" :
+                             "(d) vector score: do all animals shift the same way?",
+                   subtitle=duo ? "each part of $(short(cgroups[1])) × each part of $(short(cgroups[2])) vs two parts of one recording" :
+                            (paired ? "each animal's own $(short(cgroups[1])) → $(short(cgroups[2])) shift" :
+                                      "every $(short(cgroups[1])) × $(short(cgroups[2])) pair of animals") * " vs two animals of one batch",
                    subtitlesize=14)
         bins = range(-1, 1; length=21)
-        isempty(within) || hist!(axd, within; bins, color=(:gray60, 0.7), label="two animals of one batch: $(length(within) ÷ 2) pairs, both directions")
+        isempty(within) || hist!(axd, within; bins, color=(:gray60, 0.7), label="two $(duo ? "parts of one recording" : "animals of one batch"): $(length(within) ÷ 2) pairs, both directions")
         isempty(between) || hist!(axd, between; bins, color=(gcolor(cgroups[2]), 0.75),
-                                  label=@sprintf("%s: %d, median %+.2f", paired ? "animals (own shift)" : "across-batch pairs", length(between), median(between)))
+                                  label=@sprintf("%s: %d, median %+.2f", duo ? "parts of $(short(cgroups[1])) × parts of $(short(cgroups[2]))" : paired ? "animals (own shift)" : "across-batch pairs", length(between), median(between)))
         xlims!(axd, -1.05, 1.05)
         # headroom, so the legend and the note never sit on a bar
         top_n = maximum((count(x -> lo <= x < lo + step(bins), w) for w in (within, between) for lo in bins); init=1)
@@ -926,7 +952,7 @@ function draw_cartography(file, rows, feats, what; band=r -> 1, onset, offset)
     end
     resize_to_layout!(fig)
     save(joinpath(outdir, file), fig)
-    @info "wrote $file"
+    @info "wrote $file ($(vec_mode ? "$(cgroups[1]) → $(cgroups[2]) vector" : "PCA map: not exactly two batches or recordings"))"
 end
 
 if !isempty(syls)

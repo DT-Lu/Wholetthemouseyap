@@ -47,6 +47,31 @@ run(`$(Base.julia_cmd()) --project=$root $script $out $limited --row-s=0.3 --row
     @test !isfile(joinpath(limited,"range_p02.png"))
 end
 
+# a 1:1 comparison has no batch column: it must still get the A → B vector map, not the PCA fallback
+@testset "Two recordings: cartography along the A → B vector" begin
+    duo = joinpath(out, "duo"); mkpath(duo)
+    r = Xoshiro(3)
+    recs = [(file="rec$k", file_index=k, audio="", channel=1, bout_source="annotated",
+             syllable_source="annotated", bout_threshold_s=NaN) for k in 1:2]
+    syl = [(file="rec$k", file_index=k, bout=b, onset_s=b + 0.1j, offset_s=b + 0.1j + 0.03, isi_before_ms=70.0,
+            f_mean_khz=60 + 5k + randn(r), snr_db=20 + randn(r), duration_ms=30 + 3randn(r), center_khz=60 + 5k + randn(r),
+            f_band_median_khz=65.0, f_abs_dev_band_pct=abs(randn(r)), level_band_median_db=20.0,
+            level_abs_dev_band_db=abs(randn(r))) for k in 1:2 for b in 1:12 for j in 1:2]
+    bts = [merge((file="rec$k", file_index=k, bout=b, onset=b + 0.1, offset=b + 0.23, n_syllables=2), dyn,
+                 (f_within_sd_khz=1 + 0.5k + 0.2randn(r), level_within_sd_db=1 + 0.2randn(r),
+                  f_trend_khz_per_s=k + randn(r))) for k in 1:2 for b in 1:12]
+    CSV.write(joinpath(duo, "files.csv"), recs)
+    CSV.write(joinpath(duo, "syllables.csv"), syl)
+    CSV.write(joinpath(duo, "bouts.csv"), bts)
+    log = IOBuffer()
+    run(pipeline(`$(Base.julia_cmd()) --project=$root $script $duo --max-pages=1`; stdout=log, stderr=log))
+    msg = String(take!(log))
+    for what in ("syllables", "bouts")
+        @test isfile(joinpath(duo, "plots", "cartography_$what.png"))
+        @test occursin("cartography_$what.png (rec1 → rec2 vector)", msg)
+    end
+end
+
 @testset "plot_bouts options: clear errors, no crash" begin
     # load only parse_cli from the script (no plotting stack)
     ex = Meta.parseall(read(joinpath(@__DIR__, "..", "scripts", "plot_bouts.jl"), String))
