@@ -495,9 +495,16 @@ After Latent Space Cartography (Liu, Jun, Li & Heer 2019; uwdata/latent-space-ca
 - **Baseline:** differences between two animals *of the same batch*, i.e. with no treatment. Which of the two comes first is arbitrary, so each pair counts in both directions and the grey histogram is symmetric about 0.
 - **How to read it:** shifts piled near +1, where the grey baseline has little, mean a consistent direction. A grey baseline that is itself wide (much of it near ±1) means animals of one batch already differ along this same direction, so a high cosine says less. Spread around 0 means the average hides animals going different ways.
 
+**Two recordings (1:1)**, from `run_compare.bat` / `compare_h5.jl`: the same four panels, with recordings A and B in place of the batches (names in the legend).
+- There is only one recording per side, so (d) cannot ask about animals. It cuts each recording into up to 5 consecutive parts and asks whether the A → B difference holds throughout.
+- Grey = two parts of the *same* recording: how much one recording drifts by itself.
+- A → B values near +1, beyond the grey, mean the difference holds from start to end. Values at or below 0 mean there is no stable difference between the two recordings.
+- Even a stable difference is between two recordings, not two animals or treatments.
+
 **Caveats**
 - The figure is descriptive: calls of one animal are not independent. The animal-level test is the joint test in `batch_multivariate.csv`.
-- Without two batches, the map falls back to PCA with loading arrows, and only (a) is drawn.
+- Without exactly two batches or two recordings, the map falls back to PCA with loading arrows, and only (a) is drawn.
+- With too few measurable bouts (fewer than 10, counting only length bands that hold at least 5), the bout figure is skipped, and the script says so.
 
 **Colours** follow the batch:
 - each batch has its own hue;

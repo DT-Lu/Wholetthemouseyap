@@ -257,6 +257,9 @@ Double-click `run_compare.bat`, or (the `1` is the microphone channel):
 julia --project=. scripts/compare_h5.jl A.h5 B.h5 1 out
 ```
 
+Then double-click `run_plot.bat` and select the results folder. `cartography_syllables.png` and
+`cartography_bouts.png` show which way the calls move from A to B, with real calls as examples.
+
 This says how two *files* differ (B − A). It says nothing about animals or treatments: any two
 recordings of the same mouse differ too.
 
